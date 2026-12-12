@@ -9,13 +9,14 @@
 
 Parallax researches a product and its competitive ecosystem on the live web through **Olostep**. It checks every claim against the pages it
 actually retrieved, turns what survives into prioritized decisions, and produces implementation briefs ("execution packs") for Claude Code,
-Codex or any engineering agent. Nothing becomes work until you approve it.
+Codex or any engineering agent. Nothing becomes work until you approve its exact scope.
 
 **Understand → Discover → Investigate → Evaluate → Verify → Decide → Human review → Execution packs → Re-evaluate**
 
 ## Quick start (Windows, macOS, Linux)
 
-Requirements: Node.js ≥ 20 (developed on Node 24) and an [Olostep](https://www.olostep.com/) API key.
+Requirements: Node.js 24 (`.nvmrc`; `engines` allows `^24 || >=26`, the range every dependency supports; tested on 24.13) and an
+[Olostep](https://www.olostep.com/) API key.
 
 ```bash
 npm install
@@ -31,7 +32,8 @@ npm run build
 npm start                   # serves dist/ on http://localhost:8787
 ```
 
-Quality gate: `npm run check` (typecheck, lint, 83 tests, production build).
+Quality gate: `npm run check` (typecheck, lint, 143 tests, production build). The server only binds to a loopback address and refuses to
+start otherwise.
 
 ## What Olostep does in Parallax
 
@@ -45,23 +47,65 @@ Olostep is the research layer. Without it, Parallax discovers and retrieves noth
 | `POST /v1/answers` (`json_format`) | Landscape discovery (category, competitors, capability dimensions, pain points) and critical synthesis (findings and recommendations citing evidence IDs) |
 | `GET /user/credits/info` | Optional balance check |
 
-A run reserves credits before every request, retries included, and stops at the per-run cap (default **150 estimated credits**). The Evidence
-tab logs every request and shows estimated and provider-reported credits.
+Every attempt (retries included) reserves its estimated cost before it is sent. Settlement replaces the estimate with the provider-reported
+charge where one is reported; unreported and uncertain attempts (cancelled, timed out) keep the estimate as committed spend; a charge above
+the estimate that uses up the headroom halts further work. The server's policy ceiling (default **150 estimated credits**,
+`PARALLAX_MAX_CREDITS_PER_RUN`) can be lowered per run but never raised by the browser. **This is an estimate ceiling, not a billing
+guarantee:** Olostep does not enforce a per-run cap, and your Olostep dashboard is the authority on charges.
+
+## What leaves your computer
+
+| Data | Sent to Olostep? |
+|---|---|
+| Product name, website/repo URLs, description, audience, capabilities, competitor names, URLs Parallax reads | Yes |
+| Objectives, philosophy, constraints | Yes by default (toggle in onboarding; still used locally when off) |
+| Pasted documentation | **No** by default; an excerpt only if you opt in |
+| API key, research records, approvals, notes | No (server-side / `data/` on this computer) |
+
+Olostep retains request results for about 7 days by default according to its documentation. Parallax does not request zero retention and
+cannot guarantee deletion.
 
 ## Integrity model, briefly
 
-- **Grounding:** a capability counts only if its quote is located in the retrieved page text. Quotes that can't be found are rejected and counted.
-- **Unknown ≠ absent:** "not found" is shown as *Unknown*. *Absent* requires an explicit, located statement.
-- **Provenance labels:** observed, user-provided, vendor claim, public opinion, inference, unverified assumption, contradicted.
-- **Verification:** reference integrity, lexical support against cited passages, matrix contradiction checks, and independent re-retrieval of
-  provider-cited sources. These are mechanical checks; Parallax does not present AI self-review as verification.
-- **Decisions without grounded evidence** are downgraded to INVESTIGATE.
-- **Execution packs** label excerpts as untrusted data and neutralize instruction-like text.
+- **Grounding and relevance:** a quote counts only if it is located in the retrieved page *and* passes deterministic checks that it is about the
+  capability, about the subject (not a rival), and of the polarity claimed. Approximate matches store the page's own wording and are rejected
+  if a negation or a number differs.
+- **Cell states:** documented (own repository docs — documentation, not observed execution), claimed, partial (stated limit), conditional
+  (plan/edition/release), disputed (both supported and denied), absent (explicit, relevant denial), unknown.
+- **Unknown ≠ absent:** "not found" is shown as *Unknown*.
+- **Provenance v2:** every record carries a source role (own documentation, vendor marketing, marketplace, independent coverage, user review,
+  search listing, provider synthesis/citation, your input), publisher, page hash and quote location. Provider citations are labelled *cited*,
+  never *retrieved*.
+- **Verification:** each clause of a finding must be supported by a single cited passage; results do not depend on citation order; many
+  excerpts from one publisher count as one source; comparative claims backed only by the product's own pages stay partial.
+- **Confidence** derives from the evidence profile (publishers, independent sources, linked partial/disputed/contradicted results).
+- **Decisions without support** become investigation-only scopes; the original proposal is kept for reference and is never approvable.
+- **Approval** binds a SHA-256 hash of the exact effective scope (context, decision, evidence digests and every action line with its author).
+  Any change invalidates it. Generated directives that reach beyond product engineering (secrets, deploys, commands, billing) are flagged and
+  excluded unless you authorize each one.
+- **Execution packs v2** separate the authorized scope, untrusted research and excluded proposals with explicit markers.
+- **Coverage** (insufficient / limited / adequate) is reported separately from pipeline completion.
 
 See [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md), [`docs/SECURITY.md`](docs/SECURITY.md), [`docs/TESTING.md`](docs/TESTING.md),
 [`docs/PRODUCT.md`](docs/PRODUCT.md) and [`docs/REFERENCE_RESEARCH.md`](docs/REFERENCE_RESEARCH.md).
 
-## Live acceptance
+## Phase II (refinement)
+
+Phase II resolved the fourteen findings of the independent audit (OMEGA-01…14): evidence semantics, clause-level verification, provenance,
+the estimate ledger, scope-bound approvals, execution boundaries, loopback enforcement and egress controls, provider-adapter hardening,
+race-free admission, validated persistence with orphan recovery, coverage reporting, accessibility fixes, licensing preparation and the
+smoked-crystal interface. No live research was run in Phase II; it was verified with deterministic fixtures and copies of the historical
+records. See [`docs/DESIGN.md`](docs/DESIGN.md) for the design system.
+
+**Historical records** created by the Genesis build are read without being rewritten. They are shown as recorded, with a separate
+read-time note describing what current rules would read differently. Their approvals stay visible but must be re-reviewed before export,
+because the exact approved scope was not recorded. Before Parallax first modifies such a record it saves a byte-for-byte copy in
+`data/runs/.backup/`.
+
+## Live acceptance (Genesis, historical)
+
+The section below is preserved as recorded at the end of the Genesis build. Its figures were produced by the Genesis rules, which counted
+excerpts rather than sources and did not check quote relevance; under the Phase II rules those records are labelled legacy.
 
 Performed on 2026-12-12 against **Automation Desk** ([repo](https://github.com/justahmed06/automation-desk),
 [site](https://justahmed06.github.io/automation-desk/)). The only inputs were the name, the two URLs and a one-line description. All results
@@ -103,16 +147,22 @@ calls report actual credits; Answers calls do not, so their cost is estimated at
 
 ## Limitations
 
-- Local, single-user, no authentication. **Do not expose it publicly.**
+- Local, single-user, no authentication. The server refuses non-loopback hosts. **Do not expose it publicly.**
 - Investigation reads one page per entity (the README for GitHub projects, otherwise the given URL). Features documented elsewhere show as
   *Unknown*.
-- Quote-to-capability association is made by the extractor. Parallax verifies that the quote exists, not that it fully demonstrates the capability.
+- Relevance and polarity checks are deterministic and lexical. They reject clear mismatches, negations and rival-attributed passages, but cannot
+  prove that a relevant passage fully demonstrates a capability.
+- Bounded extra retrieval to corroborate decisive claims beyond the one investigated page is not implemented; coverage reports the gap.
 - Discovery quality varies between runs, because it depends on Olostep Answers.
 - Verification is lexical. It catches fabricated quotes, broken references and unsupported absence claims, but it cannot establish that a
   vendor's own statements are true.
-- Answers responses do not report credits, so those costs are estimates (20 per call).
+- Answers responses do not report credits, so those costs are estimates (20 per call). The credit ceiling is a local estimate, not a
+  provider-enforced cap.
 - Re-evaluation means running the research again. Run-to-run comparison is not implemented yet.
 
-## License
+## Licence
 
-MIT for Parallax's own code. Fonts (Cormorant Garamond, Inter, IBM Plex Mono) are bundled via Fontsource under the SIL Open Font License.
+**Not yet declared.** An MIT licence is prepared in [`LICENSE.proposed`](LICENSE.proposed) for the owner's decision; it takes effect only if
+the owner adopts it. Bundled third-party assets (Inter, Cormorant Garamond and IBM Plex Mono under the SIL OFL 1.1; Material Symbols under
+Apache-2.0; React and Zod under MIT) are listed in [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md), and their licence texts ship in
+`dist/client/licenses/`. Google Sans is not bundled.

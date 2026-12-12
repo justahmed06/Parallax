@@ -16,10 +16,10 @@ Understand → Discover → Investigate → Evaluate → Verify → Decide → *
 | Surface | Purpose |
 |---|---|
 | **Overview** | Executive assessment, editable product profile (user, observed and inferred statements kept distinct), unknowns, verified findings |
-| **Landscape** | Discovered competitors with relevance and corroboration; capability matrix (confirmed / claimed / partial / absent / unknown) |
+| **Landscape** | Discovered competitors with relevance and corroboration; capability matrix (documented / claimed / partial / conditional / disputed / absent / unknown), provisional and general-purpose candidates labelled |
 | **Evidence** | Verification summary, searchable evidence registry, full provider request log with credits |
-| **Decisions** | Ranked recommendations with rationale, risks, invalidation conditions and score breakdown; approve, defer or reject with notes |
-| **Execution** | Execution packs for approved decisions; Markdown and JSON exports; full research-record export |
+| **Decisions** | Ranked recommendations with rationale, risks, invalidation conditions and score breakdown; review the exact effective scope (with line origins and flagged directives) and approve, defer or reject with notes; stale and historical approvals are marked |
+| **Execution** | Execution packs for currently valid approvals only; Markdown and JSON exports; full research-record export |
 
 ## Principles in the product
 

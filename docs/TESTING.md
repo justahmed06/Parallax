@@ -21,18 +21,30 @@ live research and never appear in the app.
 | `text.test.ts` | Quote grounding (verbatim / near / fabricated / too short), lexical support, injection neutralization, HTML/Markdown sanitization, domain and repo keys |
 | `olostep-client.test.ts` | Documented request shapes and auth header, stringified `json_content` parsing, sources and credits, 402/429/5xx mapping, retryability, no key leakage |
 | `gateway.test.ts` | Credit reservation before requests, request limits, retries counted against the budget, non-retryable errors, deduplication, bounded concurrency, cancellation, actual-credit capture |
-| `integrity.test.ts` | Unknown versus absent, rejection of ungrounded quotes, vendor claim versus repository documentation, partial status, extraction schema keys, evidence ID dedupe and validation, scoring formula, confidence derivation, absence-assertion versus hedged-statement detection, multi-sentence passage matching |
+| `integrity.test.ts` | Evidence semantics (topical mismatch, unrelated negation, changed negatives and numbers, page wording stored for approximate matches, numeric limits, conditional, disputed, polarity-unclear, other-entity passages), clause-level assessment and order independence, publisher counting, confidence propagation, unknown versus absent, rejection of ungrounded quotes, vendor claim versus repository documentation, extraction schema keys, evidence ID dedupe and validation, scoring formula, confidence derivation, absence-assertion versus hedged-statement detection, multi-sentence passage matching |
 | `pipeline.test.ts` | End-to-end run with a mocked provider: competitor discovery and self-exclusion, grounded matrix, evidence-reference integrity, contradiction detection, unsupported absence claims, bogus references, independent retrieval, recommendation downgrade, injection neutralization in evidence and packs, user/observed separation, partial provider failure, budget exhaustion, discovery failure |
+| `omega.test.ts` | Phase II regressions: provenance (no retrieval stamp on provider citations, stable retrieval times, legacy interpretation), estimate ledger (policy ceiling, over-estimate halt, unreported and uncertain settlement, queued cancellation, Retry-After), scope-bound approval (stale hash 409, profile edit invalidates export 403, revision conflict 409, serialized concurrent reviews, legacy approvals not exportable), directive screening and pack boundaries, loopback bind/peer checks, egress capture of every outbound body, provider envelope/size/Retry-After/redaction, simultaneous run admission, unreadable records, orphan recovery, byte-for-byte legacy backup, coverage |
 | `api.test.ts` | DNS-rebinding Host rejection, cross-origin and missing-header rejection, invalid and unsafe input, body size limit, missing credentials (no simulation), path traversal, key non-exposure, the approval gate for packs, review validation, pack JSON fields, 15-section Markdown, rejection removing exports, profile editing |
 
 ## Live acceptance
 
 Live runs spend real credits and are performed manually through the UI or the API with `OLOSTEP_API_KEY` set. Results of the three recorded
 acceptance runs, including the evidence spot-check and the defects it surfaced, are in the README under "Live acceptance". Current count:
-**83 automated tests**, all passing.
+**143 automated tests**, all passing. Phase II performed no live research.
 
-## Browser verification
+## Browser verification (Phase II)
 
-Browser automation tools were not available in this session. The UI was checked with headless Chrome driven over the DevTools protocol
+The production build was served on a spare port with `OLOSTEP_API_KEY` empty and `PARALLAX_DATA_DIR` pointing at **copies** of the historical
+records. Headless Chrome (DevTools protocol) captured every view at 320, 390, 768, 1024 and 1440 px. Overflow was measured as elements whose
+box extends past the viewport outside their own scroll container (the page clips horizontal overflow, so `scrollWidth` alone is not
+trusted): zero at every width after one fix. Scripted checks: the skip link is the first Tab stop, focuses `main` and leaves the hash
+route unchanged; onboarding validation moves to the tab containing the first error and focuses it; the mobile menu exposes
+`aria-expanded` and returns focus on Escape; a scoped approval on the copy exported a pack whose preview enabled Copy, while the legacy
+approval returned 403 and a stale hash returned 409; the v1 backup matched the original byte for byte. The original records' SHA-256
+hashes were unchanged afterwards.
+
+## Browser verification (Genesis)
+
+Browser automation tools were not available in that session. The UI was checked with headless Chrome driven over the DevTools protocol
 (device-metrics emulation at 1440×900 and 390×844, full-page screenshots, scripted clicks via `Runtime.evaluate`). Screenshots were reviewed by
 eye and are not committed.

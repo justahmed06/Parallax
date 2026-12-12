@@ -6,15 +6,20 @@ production). Shared Zod schemas in `shared/schemas.ts` are the contract between 
 ```
 shared/schemas.ts           Zod schemas + types: input, evidence, profile, matrix, findings, recommendations, run, execution pack, URL safety
 server/
-  index.ts                  Process entry: config, static/Vite serving, localhost bind
+  index.ts                  Process entry: loopback bind check (fails otherwise), orphan recovery, static/Vite serving
+  compat.ts                 Read-time interpretation of stored runs (legacy notes, approval states, effective scopes, coverage)
   app.ts                    API routes, localhost/origin/header guards, security headers
   config.ts                 Env loading (.env), bounded numeric settings
-  store.ts                  JSON-file persistence (data/runs/<id>.json, atomic writes)
+  store.ts                  JSON-file persistence: atomic writes, validated reads, serialized per-run updates with revisions,
+                            bounded failure-isolated history, orphan recovery, byte-for-byte backup of v1 records
   olostep/client.ts         Typed Olostep REST client (scrapes, searches, answers, credits)
   research/
     gateway.ts              Budget reservation, request limits, concurrency, retries, dedupe, cancellation, usage log
     evidence.ts             Central evidence registry (stable IDs, dedupe, reference validation)
-    text.ts                 Sanitization, injection neutralization, quote grounding, lexical support, domain keys
+    text.ts                 Sanitization, injection neutralization, lexical support, domain keys
+    semantics.ts            Quote location (exact / normalized / approximate) and capability-relation classification
+    provenance.ts           Page records, publishers, source roles, retrieval-problem detection, diagnostic redaction
+    coverage.ts             Coverage assessment, separate from pipeline completion
     understand.ts           Stage A
     discover.ts             Stage B
     investigate.ts          Stage C (+ matrix cell rules)
@@ -23,7 +28,8 @@ server/
     pipeline.ts             Orchestrator, run lifecycle, progress, persistence
   decisions/scoring.ts      Transparent priority formula, confidence from grounding
   decisions/recommend.ts    Stage F: matrix-rule + synthesis recommendations, downgrades, ranking
-  execution/packs.ts        Stage H: execution pack JSON + Markdown
+  execution/scope.ts        Effective scope, scope hash, directive screening, approval state
+  execution/packs.ts        Stage H: execution pack v2 JSON + Markdown from an approval snapshot
 src/                        React UI (Overview, Landscape, Evidence, Decisions, Execution)
 tests/                      Vitest suites; tests/fixtures.ts holds SYNTHETIC mocked provider responses
 ```
@@ -42,7 +48,30 @@ tests/                      Vitest suites; tests/fixtures.ts holds SYNTHETIC moc
 A typical run reserves about **110–130 estimated credits** with 3 competitors, against a default cap of **150**. Without Olostep, nothing is
 discovered, retrieved or synthesized: the server answers `503 missing_credentials` and does not fall back to mock data.
 
-### Evidence integrity rules (the core of the design)
+### Evidence integrity rules (Phase II)
+
+1. **Location.** Each extracted quote is located in the cleaned page text: exactly, after normalization, or approximately (a window of 1–3
+   segments covering ≥85% of stemmed terms). An approximate match is rejected if negation differs or any number is missing, and the stored
+   passage is always the page's own text; the extractor's wording is kept separately as `extractorText`.
+2. **Relation.** `classifyRelation` decides whether the located passage is about another known entity (`other_entity`), unrelated to the
+   capability (too few name or description terms; quantitative capabilities need a quantity), negative, conditional (plan/edition/release),
+   limited, or supporting. A negative passage offered as support is `polarity_unclear`: kept as evidence, listed as rejected, never counted.
+3. **Status.** At most two supporting and two negating passages per cell. Support and denial together give `disputed`; only negation gives
+   `absent`; limits give `partial`; conditions give `conditional`; support from the subject's own repository gives `confirmed` (shown as
+   *documented*), from vendor pages `claimed`. Nothing else leaves a cell `unknown`.
+4. **Provenance.** Every record carries source role, publisher, requested and provider-reported URL, content hash, quote match and location.
+   Provider syntheses and citations have no retrieval time (`citedAt` instead). Reused pages keep their first retrieval time.
+5. **Findings.** A finding is split into clauses; each must be supported by a single cited passage (≥0.5 key-term coverage, ≥0.3 partial).
+   Results are independent of citation order. Weak-only roles cap at partial; comparative claims supported only by one subject's pages cap at
+   partial; several excerpts from one publisher are one source. Absence assertions are checked against the matrix, including disputed cells.
+6. **Confidence** comes from an evidence profile: high requires two publishers including an independent one; partial, disputed, unsupported
+   or contradicted linked results lower it.
+7. **Downgrades.** Unsupported or contradicted synthesis proposals become investigation-only scopes; the original is kept as
+   `originalProposal`, outside any approvable scope.
+
+### Evidence integrity rules (Genesis, historical)
+
+The rules below describe how Genesis records were produced. They are kept so legacy records can be interpreted.
 
 1. **Grounding.** The extractor only *locates* sentences; it never assigns a status. A matrix cell is non-`unknown` only if at least one
    extracted quote is found in the retrieved page text, either verbatim after normalization or with at least 85% of its distinctive terms
@@ -74,14 +103,29 @@ that a page's own statements are true.
 
 ### Human review and execution
 
-Recommendations start as `pending`. Only `approved` ones can be exported (the API returns 403 otherwise). Packs are rebuilt at export time
-from the stored run, so they always reflect the current review status and note.
+Recommendations start as `pending`. The effective scope (product context, decision, evidence digests and every action line labelled with
+its author: owner, Olostep Answers, Parallax rule, investigation template or fixed safeguard) is canonicalised and hashed. The UI shows that
+scope; approval must quote its hash (409 if it changed) and stores an immutable snapshot plus review history. Packs are built only from a
+snapshot whose hash still equals the current scope's hash (403 `scope_changed` otherwise); approvals recorded before snapshots existed are
+`legacy` and require re-review (403 `rereview_required`). Provider-generated lines that match out-of-scope patterns are flagged and excluded
+unless authorized individually. Pack v2 Markdown wraps the authorized scope, untrusted research and excluded proposals in
+`<!-- parallax:… -->` markers.
+
+### Expenditure
+
+`ResearchGateway` keeps an estimate ledger per run: `inFlightCredits` (reserved, unsettled), `committedCredits` (reported charges, or the
+estimate when unreported or uncertain), counters for unreported, uncertain and over-estimate attempts, and `halted` once a reported charge
+removes the remaining headroom. Admission requires `committed + inFlight + estimate ≤ ceiling`. The ceiling is `min(user, policy)` where the
+policy is `PARALLAX_MAX_CREDITS_PER_RUN`.
 
 ## Persistence
 
 `data/runs/<run_id>.json` (git-ignored). This file holds the complete run record: input, profile, evidence, matrix, findings, decisions, usage
-log and progress. Writes are atomic (temp file + rename, retried on Windows file locks). Page bodies are kept in memory only during a run and
-are not persisted.
+log and progress. New records carry `schemaVersion: 2`, a `revision` counter and recorded coverage. Writes are atomic (temp file + rename,
+retried on Windows file locks) and serialized per run. Reads are validated against the schema; malformed files are listed as unreadable
+and left untouched. At startup, runs left `queued`/`running` by a previous process are marked `interrupted` (never resumed). Genesis (v1)
+records are never migrated in place: `server/compat.ts` adds a read-time `compat` block, and before Parallax first modifies one it writes a
+verified copy to `data/runs/.backup/<id>.v1.json`. Page bodies are kept in memory only during a run and are not persisted.
 
 ## Key decisions
 

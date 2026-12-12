@@ -4,13 +4,13 @@
   "private": true,
   "description": "Parallax — Product Evolution Intelligence. See beyond your product.",
   "type": "module",
-  "license": "MIT",
+  "license": "SEE LICENSE IN LICENSE.proposed",
   "engines": {
-    "node": ">=20"
+    "node": "^24.0.0 || >=26.0.0"
   },
   "scripts": {
     "dev": "tsx watch --clear-screen=false server/index.ts",
-    "build": "vite build && esbuild server/index.ts --bundle --platform=node --format=esm --packages=external --outfile=dist/server/index.js",
+    "build": "vite build && node scripts/copy-notices.mjs && esbuild server/index.ts --bundle --platform=node --format=esm --packages=external --outfile=dist/server/index.js",
     "start": "node --env-file-if-exists=.env dist/server/index.js",
     "typecheck": "tsc --noEmit",
     "lint": "eslint .",
