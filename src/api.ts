@@ -1,4 +1,7 @@
-import type { ProductInputRaw, Recommendation, ReviewStatus, Run, RunSummary } from "../shared/schemas";
+import type { ProductInputRaw, Recommendation, ReviewStatus, Run, RunSummary, UnreadableRun } from "../shared/schemas";
+import type { RunCompat } from "../server/compat";
+
+export type RunView = Run & { compat: RunCompat };
 
 export class ApiError extends Error {
   constructor(message: string, readonly status: number, readonly code?: string) {
@@ -35,17 +38,22 @@ export interface Health {
 export const api = {
   health: () => call<Health>("/health"),
   credits: () => call<{ credits: number | null; allowUsage: boolean | null }>("/credits"),
-  listRuns: () => call<RunSummary[]>("/runs"),
-  getRun: (id: string) => call<Run>(`/runs/${encodeURIComponent(id)}`),
+  listRuns: () => call<{ runs: RunSummary[]; unreadable: UnreadableRun[]; truncated: boolean }>("/runs"),
+  getRun: (id: string) => call<RunView>(`/runs/${encodeURIComponent(id)}`),
   startRun: (input: ProductInputRaw) => call<{ id: string }>("/runs", { method: "POST", body: JSON.stringify(input) }),
   cancelRun: (id: string) => call<{ ok: boolean }>(`/runs/${encodeURIComponent(id)}/cancel`, { method: "POST", body: "{}" }),
-  review: (id: string, rid: string, status: ReviewStatus, note: string) =>
-    call<Recommendation>(`/runs/${encodeURIComponent(id)}/recommendations/${encodeURIComponent(rid)}/review`, { method: "POST", body: JSON.stringify({ status, note }) }),
-  patchProfile: (id: string, patch: Record<string, string>) => call<Run>(`/runs/${encodeURIComponent(id)}/profile`, { method: "PATCH", body: JSON.stringify(patch) }),
+  review: (id: string, rid: string, status: ReviewStatus, note: string, scopeHash?: string, authorizeFlagged: string[] = []) =>
+    call<Recommendation & { revision: number }>(`/runs/${encodeURIComponent(id)}/recommendations/${encodeURIComponent(rid)}/review`, {
+      method: "POST", body: JSON.stringify({ status, note, ...(scopeHash ? { scopeHash } : {}), authorizeFlagged }),
+    }),
+  patchProfile: (id: string, patch: Record<string, string | number>) => call<RunView>(`/runs/${encodeURIComponent(id)}/profile`, { method: "PATCH", body: JSON.stringify(patch) }),
   packText: async (id: string, rid: string) => {
     const res = await fetch(`/api/runs/${encodeURIComponent(id)}/packs/${encodeURIComponent(rid)}?format=md`);
-    if (!res.ok) throw new ApiError("Pack unavailable", res.status);
-    return res.text();
+    if (!res.ok) {
+      const d = (await res.json().catch(() => ({}))) as { error?: string; code?: string };
+      throw new ApiError(d.error ?? "Pack unavailable", res.status, d.code);
+    }
+    return { text: await res.text(), scopeHash: res.headers.get("X-Parallax-Scope-Hash") };
   },
   packUrl: (id: string, rid: string, format: "md" | "json") => `/api/runs/${encodeURIComponent(id)}/packs/${encodeURIComponent(rid)}?format=${format}`,
   bundleUrl: (id: string, format: "md" | "json") => `/api/runs/${encodeURIComponent(id)}/packs?format=${format}`,

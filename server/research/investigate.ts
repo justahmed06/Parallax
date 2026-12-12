@@ -1,8 +1,10 @@
-import type { CellStatus, ClaimClass, Dimension, MatrixCell, SourceType } from "../../shared/schemas.js";
+import type { ClaimClass, Dimension, Evidence, MatrixCell, SourceType } from "../../shared/schemas.js";
 import { CREDIT_COST, type ScrapeResult } from "../olostep/client.js";
 import type { RunContext } from "./context.js";
 import { BudgetExceededError, CancelledError } from "./gateway.js";
-import { cleanText, githubReadmeUrl, groundQuote, hostOf } from "./text.js";
+import { classificationForRole, pageRecord, publisherOf, redactDiagnostic, retrievalProblem, roleFor, roleLimitation } from "./provenance.js";
+import { classifyRelation, locateQuote, pageText, statusFromVerdicts, type Located, type PageText, type Verdict } from "./semantics.js";
+import { cleanText, githubReadmeUrl, hostOf } from "./text.js";
 
 /** Descriptive property key: the extractor relies on key names, so opaque keys like "d1" yield "not_mentioned". */
 export function capabilityKey(d: Dimension): string {
@@ -12,7 +14,8 @@ export function capabilityKey(d: Dimension): string {
 
 /**
  * Extraction schema. The extractor is asked only to LOCATE verbatim sentences per capability (flat string arrays,
- * which Olostep's llm_extract fills reliably). Parallax then decides cell status deterministically from grounded quotes.
+ * which Olostep's llm_extract fills reliably). Parallax then decides cell status deterministically: it locates each quote in the
+ * page itself and judges relevance, polarity, scope and conditions independently of the field the extractor used.
  */
 export function extractionSchema(dimensions: Dimension[]): Record<string, unknown> {
   const props: Record<string, unknown> = {
@@ -48,56 +51,88 @@ export interface CellDraft {
   quotesGrounded: number;
 }
 
+export type Relation = NonNullable<Evidence["relation"]>;
+const COUNTED = new Set<Verdict>(["supports", "limited", "conditional", "negates"]);
+
 /**
- * Deterministic cell status from extracted quotes. Only quotes located in the retrieved page count:
- * grounded supporting quote → confirmed (repository docs) / claimed (vendor page); grounded explicit non-support → absent;
- * otherwise unknown (missing evidence is never treated as absence).
+ * Deterministic cell status from extracted quotes (OMEGA-01).
+ * 1. Each quote must be located in the retrieved page; the located SOURCE passage is what gets stored.
+ * 2. Each located passage is classified for entity, relevance, polarity, scope and conditions — the extractor's field choice is a
+ *    hint for which question to ask, never evidence of the answer.
+ * 3. Both sides of a mixed cell are kept ("disputed"). Unrelated or polarity-unclear passages are not counted and are reported.
+ * Missing evidence is never treated as absence.
  */
 export function cellFromQuotes(params: {
   entityId: string;
   dimension: Dimension;
   supporting: string[];
   negating: string[];
-  page: string;
+  page: string | PageText;
   sourceType: SourceType;
-  addEvidence: (quote: string, grounding: "verbatim" | "near_verbatim", classification: ClaimClass) => string;
+  subjectName?: string;
+  otherEntityNames?: string[];
+  addEvidence: (loc: Located, relation: Relation, classification: ClaimClass) => string;
 }): CellDraft {
-  const { entityId, dimension, page, sourceType } = params;
-  const base = { entityId, dimensionId: dimension.id };
+  const { entityId, dimension, sourceType } = params;
+  const page = typeof params.page === "string" ? pageText(params.page) : params.page;
+  const selfDocumenting = sourceType === "repository";
+  const counted: { id: string; verdict: Verdict }[] = [];
+  const rejected: string[] = [];
   let checked = 0;
   let grounded = 0;
-  const locate = (quotes: string[]) =>
-    quotes
-      .map((q) => {
-        checked++;
-        const g = groundQuote(q, page);
-        if (g === "verbatim" || g === "near_verbatim") {
-          grounded++;
-          return { q, g };
-        }
-        return null;
-      })
-      .filter((x): x is { q: string; g: "verbatim" | "near_verbatim" } => !!x);
-  const support = locate(params.supporting);
-  const negate = locate(params.negating);
-  const selfDocumenting = sourceType === "repository";
-  const rejected = checked - grounded;
+  const handle = (quotes: string[], claimedPolarity: "support" | "negate") => {
+    for (const q of quotes) {
+      checked++;
+      const loc = locateQuote(q, page);
+      if (!loc) {
+        rejected.push(`Not located in the retrieved page: “${cleanText(q, 120)}”`);
+        continue;
+      }
+      grounded++;
+      const rel = classifyRelation({ passage: loc.passage, dimension, subjectName: params.subjectName ?? "", otherEntityNames: params.otherEntityNames ?? [], claimedPolarity });
+      const relation: Relation = { dimensionId: dimension.id, verdict: rel.verdict, reasons: rel.reasons };
+      if (COUNTED.has(rel.verdict)) {
+        if (counted.filter((c) => (c.verdict === "negates") === (rel.verdict === "negates")).length >= 2) continue;
+        counted.push({ id: params.addEvidence(loc, relation, selfDocumenting ? "observed" : "vendor_claim"), verdict: rel.verdict });
+      } else if (rel.verdict === "polarity_unclear") {
+        // Preserve inconvenient passages: stored and listed, but not counted.
+        const id = params.addEvidence(loc, relation, selfDocumenting ? "observed" : "vendor_claim");
+        rejected.push(`${id}: ${rel.reasons[0]}`);
+      } else {
+        rejected.push(`“${cleanText(loc.passage, 100)}” — ${rel.reasons[0]}`);
+      }
+    }
+  };
+  handle(params.supporting, "support");
+  handle(params.negating, "negate");
 
-  if (support.length) {
-    const ids = support.slice(0, 2).map((s) => params.addEvidence(s.q, s.g, selfDocumenting ? "observed" : "vendor_claim"));
-    const status: CellStatus = selfDocumenting ? "confirmed" : "claimed";
-    const note = (selfDocumenting ? "Documented in the project's public repository documentation; not independently tested." : "Stated on the vendor's own page; not independently tested.")
-      + (negate.length ? " The page also contains a statement limiting this capability." : "");
-    return { cell: { ...base, status: negate.length ? "partial" : status, evidenceIds: ids, note: negate.length ? `Page both describes and limits this capability. ${note}` : note }, quotesChecked: checked, quotesGrounded: grounded };
-  }
-  if (negate.length) {
-    const id = params.addEvidence(negate[0]!.q, negate[0]!.g, "observed");
-    return { cell: { ...base, status: "absent", evidenceIds: [id], note: "Page explicitly states this is not supported." }, quotesChecked: checked, quotesGrounded: grounded };
-  }
-  const note = rejected
-    ? `Extractor returned ${rejected} quote(s) that could not be located in the retrieved page; treated as unknown.`
-    : "Not described in the retrieved page. Missing evidence is not proof of absence.";
-  return { cell: { ...base, status: "unknown", evidenceIds: [], note }, quotesChecked: checked, quotesGrounded: grounded };
+  const status = statusFromVerdicts(counted.map((c) => c.verdict), selfDocumenting);
+  const supportingEvidenceIds = counted.filter((c) => c.verdict !== "negates").map((c) => c.id);
+  const limitingEvidenceIds = counted.filter((c) => c.verdict === "negates" || c.verdict === "limited" || c.verdict === "conditional").map((c) => c.id);
+  const basis = selfDocumenting
+    ? "Documented in the project's own repository documentation; Parallax did not run the software."
+    : "Stated by the vendor; not independently tested.";
+  const note = {
+    confirmed: basis,
+    claimed: basis,
+    partial: `Supported with a stated limit or exception. ${basis}`,
+    conditional: `Support depends on a plan, release stage or prerequisite. ${basis}`,
+    disputed: "The same page contains passages that both describe and deny this capability. Both are kept; read them before relying on either.",
+    absent: "The page explicitly states this is not supported.",
+    unknown: rejected.length
+      ? `No passage could be counted as evidence (${rejected.length} rejected). Missing evidence is not proof of absence.`
+      : "Not described in the retrieved page. Missing evidence is not proof of absence.",
+  }[status];
+  return {
+    cell: {
+      entityId, dimensionId: dimension.id, status, note,
+      evidenceIds: [...new Set(counted.map((c) => c.id))],
+      supportingEvidenceIds, limitingEvidenceIds,
+      ...(rejected.length ? { rejected: rejected.slice(0, 6) } : {}),
+    },
+    quotesChecked: checked,
+    quotesGrounded: grounded,
+  };
 }
 
 async function extract(ctx: RunContext, url: string, purpose: string): Promise<ScrapeResult> {
@@ -117,7 +152,7 @@ export interface InvestigationStats {
   quotesGrounded: number;
 }
 
-/** Stage C — Investigate: structured, quote-grounded extraction for the product and selected competitors. */
+/** Stage C — Investigate: one page per entity, structured quote location, deterministic semantic validation. */
 export async function investigate(ctx: RunContext): Promise<InvestigationStats> {
   const { run, registry } = ctx;
   const stats: InvestigationStats = { quotesChecked: 0, quotesGrounded: 0 };
@@ -126,16 +161,19 @@ export async function investigate(ctx: RunContext): Promise<InvestigationStats> 
     return stats;
   }
 
-  type Target = { entityId: string; name: string; url: string; sourceType: SourceType; subjectKind: "product" | "competitor" };
+  type Target = { entityId: string; name: string; url: string; entityUrl: string | null; sourceType: SourceType; subjectKind: "product" | "competitor" };
   const targets: Target[] = [];
   const productUrl = (run.input.repoUrl && githubReadmeUrl(run.input.repoUrl)) || run.input.repoUrl || run.input.websiteUrl;
   if (productUrl) {
-    targets.push({ entityId: "product", name: run.input.name, url: productUrl, sourceType: hostOf(productUrl)?.includes("github") ? "repository" : "product_site", subjectKind: "product" });
+    targets.push({ entityId: "product", name: run.input.name, url: productUrl, entityUrl: run.input.repoUrl ?? run.input.websiteUrl ?? null,
+      sourceType: hostOf(productUrl)?.includes("github") ? "repository" : "product_site", subjectKind: "product" });
   }
   for (const c of run.competitors.filter((c) => c.investigation === "investigated" && c.url)) {
     const readme = githubReadmeUrl(c.url!);
-    targets.push({ entityId: c.id, name: c.name, url: readme ?? c.url!, sourceType: readme ? "repository" : "competitor_site", subjectKind: "competitor" });
+    targets.push({ entityId: c.id, name: c.name, url: readme ?? c.url!, entityUrl: c.url, sourceType: readme ? "repository" : "competitor_site", subjectKind: "competitor" });
   }
+  const allNames = [run.input.name, ...run.competitors.map((c) => c.name)];
+  const allUrls = [run.input.websiteUrl, run.input.repoUrl, ...run.competitors.map((c) => c.url)].filter((u): u is string => !!u);
 
   const cells: MatrixCell[] = [];
   await Promise.all(
@@ -144,35 +182,46 @@ export async function investigate(ctx: RunContext): Promise<InvestigationStats> 
       try {
         ctx.progress("investigate", `Extracting capabilities for ${t.name}…`);
         const page = await extract(ctx, t.url, `Investigate: ${t.name}`);
+        const problem = retrievalProblem(page);
+        if (problem) throw new Error(`Retrieval unusable: ${problem}`);
+        const text = pageText(page.markdown);
+        const record = pageRecord(t.url, page, text);
+        ctx.pages.set(t.url, record);
+        if (competitor) competitor.pagesInvestigated = 1;
         const data = (page.json ?? {}) as Extracted;
-        if (!page.markdown.trim()) throw new Error("Page returned no readable text");
-        ctx.pages.set(t.url, page.markdown);
-        const now = new Date().toISOString();
         const title = page.title ?? `${t.name}`;
-        const limitation = t.sourceType === "repository" ? "Self-published repository documentation." : "Vendor's own website (marketing claims).";
+        const ownPublisher = publisherOf(t.entityUrl ?? t.url);
+        const otherUrls = allUrls.filter((u) => publisherOf(u) !== ownPublisher);
+        const role = roleFor(t.url, t.entityUrl ?? t.url, otherUrls);
+        const otherNames = allNames.filter((n) => n !== t.name);
+        const provenance = {
+          sourceRole: role, publisher: publisherOf(t.url), requestedUrl: t.url, providerReportedUrl: record.providerReportedUrl,
+          providerResponseId: record.responseId, contentHash: text.hash, contentLength: text.text.length, publishedAt: null, lastUpdatedAt: null,
+        };
 
-        // summary (grounded only if found in page)
         const summary = typeof data.product_summary === "string" ? cleanText(data.product_summary, 300) : "";
-        if (competitor && summary) competitor.note = `Self-description (AI-extracted, paraphrase): ${summary}`;
+        if (competitor && summary) competitor.note = `Self-description (AI-extracted paraphrase, not a quote): ${summary}`;
 
         for (const d of run.dimensions) {
           const k = capabilityKey(d);
           const draft = cellFromQuotes({
-            entityId: t.entityId,
-            dimension: d,
+            entityId: t.entityId, dimension: d, page: text, sourceType: t.sourceType, subjectName: t.name, otherEntityNames: otherNames,
             supporting: quoteList(data[`${k}_supporting_quotes`]),
             negating: quoteList(data[`${k}_non_support_quotes`]),
-            page: page.markdown,
-            sourceType: t.sourceType,
-            addEvidence: (quote, grounding, classification) =>
+            addEvidence: (loc, relation, classification) =>
               registry.add({
-                url: t.url, title, sourceType: t.sourceType, provider: "olostep.llm_extract", retrievedAt: now,
-                passage: quote, subject: t.name, subjectKind: t.subjectKind, retrievalStatus: "retrieved", grounding, classification,
+                url: t.url, title, sourceType: t.sourceType, provider: "olostep.llm_extract", retrievedAt: record.retrievedAt,
+                passage: loc.passage, subject: t.name, subjectKind: t.subjectKind, retrievalStatus: "retrieved",
+                grounding: loc.match === "approximate" ? "near_verbatim" : "verbatim",
+                classification: role === "vendor_about_other" ? "vendor_claim" : classification,
                 limitations: [
-                  limitation,
-                  `Associated with "${d.name}" by the extractor; Parallax verified the quote exists in the page, not that it fully demonstrates the capability.`,
-                  grounding === "near_verbatim" ? "Quote matched approximately (≥85% of terms)." : "Quote located verbatim in page text.",
+                  roleLimitation(role),
+                  `Located by Parallax in the retrieved page (${loc.match === "exact" ? "exact text" : loc.match === "normalized" ? "same words, formatting normalized" : "approximate match; the stored passage is the page's own text"}).`,
+                  `Relation to "${d.name}": ${relation.verdict.replace(/_/g, " ")}. ${relation.reasons[0] ?? ""}`,
                 ],
+                ...provenance,
+                quoteMatch: loc.match, quoteLocation: { start: loc.start, end: loc.end }, context: loc.context, extractorText: loc.extractorText,
+                relation,
               }),
           });
           stats.quotesChecked += draft.quotesChecked;
@@ -181,52 +230,50 @@ export async function investigate(ctx: RunContext): Promise<InvestigationStats> 
           for (const id of draft.cell.evidenceIds) if (competitor && !competitor.evidenceIds.includes(id)) competitor.evidenceIds.push(id);
         }
 
-        // Limitations stated on page (grounded only)
-        const lims = Array.isArray(data.limitations_quotes) ? data.limitations_quotes.filter((q): q is string => typeof q === "string").slice(0, 3) : [];
-        for (const q of lims) {
+        for (const q of quoteList(data.limitations_quotes)) {
           stats.quotesChecked++;
-          const g = groundQuote(q, page.markdown);
-          if (g !== "verbatim" && g !== "near_verbatim") continue;
+          const loc = locateQuote(q, text);
+          if (!loc) continue;
           stats.quotesGrounded++;
           registry.add({
-            url: t.url, title, sourceType: t.sourceType, provider: "olostep.llm_extract", retrievedAt: now, passage: q, subject: t.name,
-            subjectKind: t.subjectKind, retrievalStatus: "retrieved", grounding: g, classification: "observed",
-            limitations: [limitation, "Stated limitation or requirement."],
+            url: t.url, title, sourceType: t.sourceType, provider: "olostep.llm_extract", retrievedAt: record.retrievedAt, passage: loc.passage, subject: t.name,
+            subjectKind: t.subjectKind, retrievalStatus: "retrieved", grounding: loc.match === "approximate" ? "near_verbatim" : "verbatim",
+            classification: classificationForRole(role) === "observed" ? "observed" : "vendor_claim",
+            limitations: [roleLimitation(role), "Stated limitation or requirement, as written by the publisher."],
+            ...provenance, quoteMatch: loc.match, quoteLocation: { start: loc.start, end: loc.end }, context: loc.context, extractorText: loc.extractorText, relation: null,
           });
         }
 
-        // Product profile: observed capabilities
         if (t.entityId === "product" && run.profile) {
-          for (const cell of cells.filter((c) => c.entityId === "product" && (c.status === "confirmed" || c.status === "claimed" || c.status === "partial"))) {
+          // Documentation is not observed execution: capabilities are "documented", never "implemented".
+          for (const cell of cells.filter((c) => c.entityId === "product" && (c.status === "confirmed" || c.status === "claimed"))) {
             const dim = run.dimensions.find((d) => d.id === cell.dimensionId);
             if (dim && !run.profile.capabilities.some((c) => c.name === dim.name && c.origin === "observed")) {
-              run.profile.capabilities.push({ name: dim.name, status: run.input.stage === "idea" ? "proposed" : "implemented", origin: "observed", evidenceIds: cell.evidenceIds });
+              run.profile.capabilities.push({ name: dim.name, status: run.input.stage === "idea" ? "proposed" : "documented", origin: "observed", evidenceIds: cell.supportingEvidenceIds ?? cell.evidenceIds });
             }
           }
           if (typeof data.target_audience === "string" && data.target_audience.trim()) {
-            const g = groundQuote(data.target_audience, page.markdown);
-            run.profile.audience.push({ text: cleanText(data.target_audience, 300), origin: g === "verbatim" || g === "near_verbatim" ? "observed" : "inferred", evidenceIds: [] });
+            const loc = locateQuote(data.target_audience, text);
+            run.profile.audience.push({ text: cleanText(loc?.passage ?? data.target_audience, 300), origin: loc ? "observed" : "inferred", evidenceIds: [] });
           }
         }
       } catch (err) {
         if (err instanceof CancelledError) throw err;
+        const msg = redactDiagnostic((err as Error).message);
         if (competitor) {
           competitor.investigation = "failed";
-          competitor.note = `Investigation ${err instanceof BudgetExceededError ? "skipped (budget)" : "failed"}: ${(err as Error).message.slice(0, 160)}`;
+          competitor.note = `Investigation ${err instanceof BudgetExceededError ? "skipped (budget)" : "failed"}: ${msg}`;
         }
-        ctx.warn(`Could not investigate ${t.name}: ${(err as Error).message}`);
+        ctx.warn(`Could not investigate ${t.name}: ${msg}`);
         for (const d of run.dimensions) cells.push({ entityId: t.entityId, dimensionId: d.id, status: "unknown", evidenceIds: [], note: "Source could not be retrieved." });
       }
     }),
   );
 
-  // Product cells when no product URL exists: rely on user statements.
   if (!productUrl) {
-    for (const d of run.dimensions) {
-      cells.push({ entityId: "product", dimensionId: d.id, status: "unknown", evidenceIds: [], note: "No public product source to inspect." });
-    }
+    for (const d of run.dimensions) cells.push({ entityId: "product", dimensionId: d.id, status: "unknown", evidenceIds: [], note: "No public product source to inspect." });
   }
   run.matrix = cells;
-  ctx.progress("investigate", `Investigated ${targets.length} source(s); ${stats.quotesGrounded}/${stats.quotesChecked} extracted quotes located in page text.`);
+  ctx.progress("investigate", `Investigated ${targets.length} page(s), one per entity; ${stats.quotesGrounded}/${stats.quotesChecked} extracted quotes located in page text.`);
   return stats;
 }

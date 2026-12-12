@@ -1,10 +1,13 @@
 import express, { type NextFunction, type Request, type Response } from "express";
 import { ProductInputSchema, ProfilePatchSchema, ReviewPatchSchema, type Run, type Statement } from "../shared/schemas.js";
-import { approvedPacks, buildPack, packToMarkdown } from "./execution/packs.js";
+import { interpret } from "./compat.js";
+import { approvedPacks, buildPack, packToMarkdown, PackUnavailableError } from "./execution/packs.js";
+import { effectiveScope, scopeHash } from "./execution/scope.js";
 import { OlostepClient, OlostepError } from "./olostep/client.js";
 import { executeRun, newRun, type PipelineDeps } from "./research/pipeline.js";
+import { redactDiagnostic } from "./research/provenance.js";
 import { cleanText } from "./research/text.js";
-import { isRunId, type RunStore } from "./store.js";
+import { isRunId, StoreConflict, type RunStore } from "./store.js";
 
 export interface AppDeps {
   store: RunStore;
@@ -21,6 +24,22 @@ function hostname(hostHeader: string | undefined): string | null {
   if (!hostHeader) return null;
   const m = hostHeader.match(/^(\[[^\]]+\]|[^:]+)(?::\d+)?$/);
   return m?.[1]?.toLowerCase() ?? null;
+}
+
+/** True for 127.0.0.0/8, ::1 and IPv4-mapped loopback. */
+export function isLoopbackAddress(addr: string | undefined): boolean {
+  if (!addr) return false;
+  const a = addr.toLowerCase();
+  return a === "::1" || /^127\.\d+\.\d+\.\d+$/.test(a) || /^::ffff:127\.\d+\.\d+\.\d+$/.test(a);
+}
+
+/** Refuse any connection whose physical peer is not this machine, whatever the headers claim (OMEGA-07). */
+export function loopbackPeer(req: Request, res: Response, next: NextFunction): void {
+  if (!isLoopbackAddress(req.socket.remoteAddress)) {
+    res.status(403).json({ error: "Parallax accepts connections from this computer only." });
+    return;
+  }
+  next();
 }
 
 /** Reject DNS-rebinding hosts, foreign origins, and mutating requests without the client header. */
@@ -80,19 +99,34 @@ export function createApi(deps: AppDeps) {
   api.use(localOnly);
   api.use(express.json({ limit: "300kb" }));
 
-  const loadRun = async (req: Request, res: Response): Promise<Run | null> => {
+  const runId = (req: Request, res: Response): string | null => {
     const id = String(req.params.id ?? "");
     if (!isRunId(id)) {
       res.status(400).json({ error: "Invalid run id." });
       return null;
     }
-    const run = await deps.store.get(id);
-    if (!run) res.status(404).json({ error: "Run not found." });
-    return run;
+    return id;
+  };
+
+  const loadRun = async (req: Request, res: Response): Promise<Run | null> => {
+    const id = runId(req, res);
+    if (!id) return null;
+    const r = await deps.store.read(id);
+    if (!r.ok) {
+      res.status(r.kind === "missing" ? 404 : 422).json({ error: r.kind === "missing" ? "Run not found." : r.error, code: r.kind });
+      return null;
+    }
+    return r.run;
+  };
+
+  /** Map store refusals to HTTP answers. */
+  const fail = (res: Response, err: unknown) => {
+    if (err instanceof StoreConflict) return void res.status(err.status).json({ error: err.message, code: err.code, ...err.extra });
+    throw err;
   };
 
   api.get("/health", (_req, res) => {
-    res.json({ ok: true, olostepConfigured: !!deps.getApiKey(), defaults: deps.defaults, activeRuns: [...active.keys()] });
+    res.json({ ok: true, olostepConfigured: !!deps.getApiKey(), defaults: deps.defaults, policy: { maxCreditsPerRun: deps.defaults.maxCredits, estimateCeiling: true }, activeRuns: [...active.keys()] });
   });
 
   api.get("/credits", async (_req, res) => {
@@ -101,7 +135,7 @@ export function createApi(deps: AppDeps) {
     try {
       res.json(await createClient(key).credits());
     } catch (err) {
-      res.status(502).json({ error: (err as Error).message });
+      res.status(502).json({ error: redactDiagnostic((err as Error).message) });
     }
   });
 
@@ -119,7 +153,8 @@ export function createApi(deps: AppDeps) {
         code: "missing_credentials",
       });
     }
-    if (active.size >= 1) return void res.status(409).json({ error: "A research run is already in progress. Wait for it to finish or cancel it." });
+    // Admission is reserved synchronously, before any await, so overlapping requests cannot both start (OMEGA-09).
+    if (active.size >= 1) return void res.status(409).json({ error: "A research run is already in progress. Wait for it to finish or cancel it.", code: "run_active" });
     let client: OlostepClient;
     try {
       client = createClient(key);
@@ -127,58 +162,107 @@ export function createApi(deps: AppDeps) {
       return void res.status(503).json({ error: (err as OlostepError).message });
     }
     const run = newRun(parsed.data, deps.defaults);
-    await deps.store.save(run);
     const controller = new AbortController();
     active.set(run.id, controller);
+    try {
+      await deps.store.save(run);
+    } catch (err) {
+      active.delete(run.id);
+      throw err;
+    }
     void executeRun(run, { store: deps.store, client, defaults: deps.defaults, ...(deps.retryDelayMs !== undefined ? { retryDelayMs: deps.retryDelayMs } : {}) }, controller)
-      .catch((e) => console.error("run crashed", e))
+      .catch((e) => console.error("run crashed", redactDiagnostic(String(e))))
       .finally(() => active.delete(run.id));
     res.status(202).json({ id: run.id });
   });
 
   api.get("/runs/:id", async (req, res) => {
     const run = await loadRun(req, res);
-    if (run) res.json(run);
+    if (run) res.json(interpret(run));
   });
 
   api.post("/runs/:id/cancel", async (req, res) => {
-    const id = String(req.params.id);
+    const id = runId(req, res);
+    if (!id) return;
     const c = active.get(id);
-    if (!c) return void res.status(409).json({ error: "Run is not active." });
-    c.abort();
-    res.json({ ok: true });
+    if (c) {
+      c.abort();
+      return void res.json({ ok: true, state: "cancelling" });
+    }
+    // Not running in this process: an orphan from a previous server process can be closed, never resumed (OMEGA-10).
+    try {
+      const { result } = await deps.store.update(id, (run) => {
+        if (run.status !== "queued" && run.status !== "running") throw new StoreConflict("Run is not active.", 409, "not_active");
+        run.status = "interrupted";
+        run.error = "Marked interrupted: the run was not executing in this server process. Research was not resumed.";
+        run.progress.push({ at: new Date().toISOString(), stage: run.stage, level: "warn", message: "Orphaned run closed by user; not resumed." });
+        return "interrupted";
+      });
+      res.json({ ok: true, state: result });
+    } catch (err) {
+      fail(res, err);
+    }
   });
 
   api.patch("/runs/:id/profile", async (req, res) => {
-    const run = await loadRun(req, res);
-    if (!run) return;
-    if (active.has(run.id)) return void res.status(409).json({ error: "Cannot edit while research is running." });
+    const id = runId(req, res);
+    if (!id) return;
+    if (active.has(id)) return void res.status(409).json({ error: "Cannot edit while research is running.", code: "run_active" });
     const parsed = ProfilePatchSchema.safeParse(req.body);
-    if (!parsed.success || !run.profile) return void res.status(400).json({ error: parsed.success ? "No profile." : zodMessage(parsed.error) });
-    const p = run.profile;
-    for (const field of ["purpose", "audience", "objectives", "philosophy", "constraints"] as const) {
-      const value = parsed.data[field];
-      if (value === undefined) continue;
-      const kept: Statement[] = p[field].filter((s) => s.origin !== "user");
-      p[field] = value ? [{ text: cleanText(value, 2_000), origin: "user", evidenceIds: [] }, ...kept] : kept;
+    if (!parsed.success) return void res.status(400).json({ error: zodMessage(parsed.error) });
+    const expected = parsed.data.expectedRevision ?? null;
+    try {
+      const { run } = await deps.store.update(id, (run) => {
+        if (expected !== null && (run.revision ?? 0) !== expected) {
+          throw new StoreConflict("This research changed since you opened it. Reload to see the latest version before editing.", 409, "revision_conflict", { revision: run.revision ?? 0 });
+        }
+        if (!run.profile) throw new StoreConflict("No profile.", 400, "no_profile");
+        const p = run.profile;
+        for (const field of ["purpose", "audience", "objectives", "philosophy", "constraints"] as const) {
+          const value = parsed.data[field];
+          if (value === undefined) continue;
+          const kept: Statement[] = p[field].filter((s) => s.origin !== "user");
+          p[field] = value ? [{ text: cleanText(value, 2_000), origin: "user", evidenceIds: [] }, ...kept] : kept;
+        }
+      });
+      res.json(interpret(run));
+    } catch (err) {
+      fail(res, err);
     }
-    run.updatedAt = new Date().toISOString();
-    await deps.store.save(run);
-    res.json(run);
   });
 
   api.post("/runs/:id/recommendations/:rid/review", async (req, res) => {
-    const run = await loadRun(req, res);
-    if (!run) return;
-    if (active.has(run.id)) return void res.status(409).json({ error: "Wait for research to finish before reviewing." });
-    const rec = run.recommendations.find((r) => r.id === req.params.rid);
-    if (!rec) return void res.status(404).json({ error: "Recommendation not found." });
+    const id = runId(req, res);
+    if (!id) return;
+    if (active.has(id)) return void res.status(409).json({ error: "Wait for research to finish before reviewing.", code: "run_active" });
     const parsed = ReviewPatchSchema.safeParse(req.body);
     if (!parsed.success) return void res.status(400).json({ error: zodMessage(parsed.error) });
-    rec.review = { status: parsed.data.status, note: cleanText(parsed.data.note, 2_000), reviewedAt: parsed.data.status === "pending" ? null : new Date().toISOString() };
-    run.updatedAt = new Date().toISOString();
-    await deps.store.save(run);
-    res.json(rec);
+    const { status, note, scopeHash: shown, authorizeFlagged } = parsed.data;
+    try {
+      const { run, result } = await deps.store.update(id, (run) => {
+        const rec = run.recommendations.find((r) => r.id === req.params.rid);
+        if (!rec) throw new StoreConflict("Recommendation not found.", 404, "not_found");
+        const scope = effectiveScope(run, rec);
+        const current = scopeHash(scope);
+        // Approval binds the exact scope the reviewer saw. A stale view must be refreshed and re-reviewed (OMEGA-05).
+        if (status === "approved" || (status !== "pending" && shown !== undefined)) {
+          if (!shown) throw new StoreConflict("Approval must reference the scope you reviewed (scopeHash).", 400, "scope_required");
+          if (shown !== current) throw new StoreConflict("The recommendation's effective scope changed since you reviewed it. Review the current scope and decide again.", 409, "scope_changed", { currentHash: current });
+        }
+        const flaggedKeys = new Set(scope.items.filter((i) => i.flagged).map((i) => i.key));
+        const unknown = authorizeFlagged.filter((k) => !flaggedKeys.has(k));
+        if (unknown.length) throw new StoreConflict(`Not flagged items in this scope: ${unknown.join(", ")}.`, 400, "invalid_authorization");
+        const at = new Date().toISOString();
+        const cleanNote = cleanText(note, 2_000);
+        rec.review = { status, note: cleanNote, reviewedAt: status === "pending" ? null : at };
+        rec.approval = status === "approved" ? { scopeHash: current, approvedAt: at, note: cleanNote, authorizedFlagged: [...authorizeFlagged].sort(), scope } : null;
+        rec.reviewHistory = [...(rec.reviewHistory ?? []), { status, note: cleanNote, at, scopeHash: status === "pending" ? null : current }];
+        return rec;
+      });
+      res.json({ ...result, revision: run.revision });
+    } catch (err) {
+      fail(res, err);
+    }
   });
 
   const send = (res: Response, format: unknown, base: string, json: unknown, md: () => string) => {
@@ -196,8 +280,8 @@ export function createApi(deps: AppDeps) {
     const run = await loadRun(req, res);
     if (!run) return;
     const packs = approvedPacks(run);
-    if (!packs.length) return void res.status(404).json({ error: "No approved recommendations. Approve at least one in Decisions." });
-    send(res, req.query.format, `parallax-${run.id}-execution-packs`, { schema: "parallax.execution-pack-bundle/v1", runId: run.id, packs },
+    if (!packs.length) return void res.status(404).json({ error: "No currently valid approvals. Approve (or re-review) at least one recommendation in Decisions." });
+    send(res, req.query.format, `parallax-${run.id}-execution-packs`, { schema: "parallax.execution-pack-bundle/v2", runId: run.id, packs },
       () => packs.map(packToMarkdown).join("\n---\n\n"));
   });
 
@@ -206,22 +290,28 @@ export function createApi(deps: AppDeps) {
     if (!run) return;
     const rec = run.recommendations.find((r) => r.id === req.params.rid);
     if (!rec) return void res.status(404).json({ error: "Recommendation not found." });
-    if (rec.review.status !== "approved") return void res.status(403).json({ error: "Only human-approved recommendations can be exported as execution packs." });
-    const pack = buildPack(run, rec);
-    send(res, req.query.format, `parallax-${run.id}-${rec.id}`, pack, () => packToMarkdown(pack));
+    try {
+      const pack = buildPack(run, rec);
+      res.setHeader("X-Parallax-Scope-Hash", pack.humanApproval.scopeHash);
+      send(res, req.query.format, `parallax-${run.id}-${rec.id}`, pack, () => packToMarkdown(pack));
+    } catch (err) {
+      if (err instanceof PackUnavailableError) return void res.status(403).json({ error: err.message, code: err.code });
+      throw err;
+    }
   });
 
   api.get("/runs/:id/export", async (req, res) => {
     const run = await loadRun(req, res);
     if (!run) return;
     res.setHeader("Content-Disposition", `attachment; filename="parallax-${run.id}-research.json"`);
-    res.type("application/json").send(JSON.stringify({ schema: "parallax.research-run/v1", ...run }, null, 2));
+    const { compat, ...record } = interpret(run);
+    res.type("application/json").send(JSON.stringify({ schema: "parallax.research-run/v2", record, currentInterpretation: compat }, null, 2));
   });
 
   api.use((err: Error & { type?: string }, _req: Request, res: Response, _next: NextFunction) => {
     if (err.type === "entity.too.large") return void res.status(413).json({ error: "Request body too large." });
     if (err.type === "entity.parse.failed") return void res.status(400).json({ error: "Invalid JSON body." });
-    console.error(err);
+    console.error(redactDiagnostic(err.stack ?? err.message, 2_000));
     res.status(500).json({ error: "Internal server error." });
   });
 
@@ -231,6 +321,7 @@ export function createApi(deps: AppDeps) {
 export function createApp(deps: AppDeps, production = false) {
   const app = express();
   app.disable("x-powered-by");
+  app.use(loopbackPeer);
   app.use(securityHeaders(production));
   app.use("/api", createApi(deps));
   return app;

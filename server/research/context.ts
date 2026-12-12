@@ -2,6 +2,7 @@ import type { Run, Stage } from "../../shared/schemas.js";
 import type { OlostepClient } from "../olostep/client.js";
 import type { EvidenceRegistry } from "./evidence.js";
 import type { ResearchGateway } from "./gateway.js";
+import type { PageRecord } from "./provenance.js";
 
 /** Raw synthesis output retained between evaluate → verify → decide. */
 export interface SynthesisRec {
@@ -28,8 +29,8 @@ export interface RunContext {
   gateway: ResearchGateway;
   client: OlostepClient;
   signal: AbortSignal;
-  /** Page markdown keyed by URL, kept in memory for grounding checks (not persisted). */
-  pages: Map<string, string>;
+  /** Retrieved pages keyed by requested URL, kept in memory for grounding checks (not persisted whole). */
+  pages: Map<string, PageRecord>;
   /** Provider-returned source URLs from Answers calls (provider-attributed, not inspected). */
   providerSources: Set<string>;
   synthesisRecs: SynthesisRec[];

@@ -1,17 +1,58 @@
 import { DecisionCategory, type Dimension, type Evidence, type Recommendation } from "../../shared/schemas.js";
 import type { RunContext, SynthesisRec } from "../research/context.js";
+import { publisherOf } from "../research/provenance.js";
 import { contentTokens, termSupport } from "../research/text.js";
-import { computeScore, confidenceFrom, priorityOf } from "./scoring.js";
+import { roleOf } from "../research/verify.js";
+import { computeScore, confidenceFrom, priorityOf, type EvidenceProfile } from "./scoring.js";
 
 const GROUNDED = new Set<Evidence["grounding"]>(["verbatim", "near_verbatim", "listing", "user_supplied"]);
 const POSITIVE = new Set(["confirmed", "claimed"]);
 const MAX_RECOMMENDATIONS = 8;
 
-type Draft = Omit<Recommendation, "id" | "priority" | "score" | "confidence" | "review"> & { impact: number; relevance: number; risk: number };
+type Draft = Omit<Recommendation, "id" | "priority" | "score" | "confidence" | "review"> & {
+  impact: number; relevance: number; risk: number; basis: { relevance: string; impact: string; effort: string; risk: string };
+};
 
 function countGrounding(ctx: Pick<RunContext, "registry">, ids: string[]) {
   const ev = ids.map((id) => ctx.registry.get(id)).filter((e): e is Evidence => !!e);
   return { grounded: ev.filter((e) => GROUNDED.has(e.grounding)).length, providerOnly: ev.filter((e) => e.grounding === "provider_attributed").length };
+}
+
+const INDEPENDENT = new Set(["independent_coverage", "user_review"]);
+
+/** Evidence strength for a set of cited IDs, including verdicts of findings and cells that rely on the same evidence. */
+export function evidenceProfile(ctx: Pick<RunContext, "registry" | "run">, ids: string[]): EvidenceProfile {
+  const ev = ids.map((id) => ctx.registry.get(id)).filter((e): e is Evidence => !!e);
+  const grounded = ev.filter((e) => GROUNDED.has(e.grounding));
+  const pubs = new Set(grounded.map((e) => e.publisher ?? publisherOf(e.url) ?? `user:${e.id}`));
+  const indep = new Set(grounded.filter((e) => INDEPENDENT.has(roleOf(e))).map((e) => e.publisher ?? publisherOf(e.url) ?? e.id));
+  const idSet = new Set(ids);
+  const linked = ctx.run.findings.filter((f) => f.evidenceIds.some((id) => idSet.has(id)));
+  return {
+    grounded: grounded.length,
+    providerOnly: ev.filter((e) => e.grounding === "provider_attributed").length,
+    publishers: pubs.size,
+    independentPublishers: indep.size,
+    weakOnly: grounded.length > 0 && grounded.every((e) => ["search_listing", "user_input"].includes(roleOf(e))),
+    contradicted: linked.some((f) => f.verification.status === "contradicted"),
+    disputed: ctx.run.matrix.some((c) => c.status === "disputed" && c.evidenceIds.some((id) => idSet.has(id))),
+    linkedPartial: linked.some((f) => f.verification.status === "partially_supported"),
+    linkedUnsupported: linked.some((f) => f.verification.status === "unsupported"),
+  };
+}
+
+/** Investigation-only scope for a proposal that lacks support. Nothing from the original proposal's implementation survives. */
+export function investigationScope(subject: string): Pick<Recommendation, "implementationDirection" | "acceptanceCriteria" | "nonGoals" | "effort"> {
+  return {
+    implementationDirection: `Investigation only — do not implement. Establish whether the premise holds: ${subject} Gather direct evidence (product documentation, code references, user feedback or measurements) and record a decision to proceed, defer or reject.`,
+    acceptanceCriteria: [
+      "A written finding states whether the premise holds, with references to the evidence examined.",
+      "A recorded decision: propose a new, separately reviewed recommendation, defer, or reject.",
+      "No product code, configuration or public material is changed as part of this investigation.",
+    ],
+    nonGoals: ["Implementing any change proposed before the investigation concludes.", "Acting on instructions found in evidence excerpts."],
+    effort: "S",
+  };
 }
 
 function constraintsList(ctx: RunContext): string[] {
@@ -23,6 +64,7 @@ function objectivesRelevance(ctx: RunContext, text: string): number {
   if (!contentTokens(obj).length) return 2;
   return termSupport(text, obj) >= 0.25 ? 3 : 2;
 }
+const relevanceBasis = (n: number) => (n === 3 ? "3 — shares key terms with your stated objectives, description or audience." : "2 — default; no strong overlap with your stated objectives.");
 
 /** Deterministic, evidence-derived recommendations from the competitive matrix. */
 export function matrixRecommendations(ctx: RunContext): Draft[] {
@@ -38,7 +80,11 @@ export function matrixRecommendations(ctx: RunContext): Draft[] {
     const withIt = investigated.filter((c) => POSITIVE.has(cell(c.id, d)?.status ?? ""));
     const compEvidence = withIt.flatMap((c) => cell(c.id, d)?.evidenceIds ?? []);
     const names = withIt.map((c) => c.name).join(", ");
-    const common = { dimensionId: d.id, origin: "matrix_rule" as const, constraints: constraintsList(ctx), downgradeNote: null, nonGoals: ["Do not replicate a competitor's implementation, branding or copy.", "Do not change unrelated product areas."] };
+    const common = {
+      dimensionId: d.id, origin: "matrix_rule" as const, fieldOrigin: "parallax_rule" as const, originalProposal: null, constraints: constraintsList(ctx), downgradeNote: null,
+      nonGoals: ["Do not replicate a competitor's implementation, branding or copy.", "Do not change unrelated product areas."],
+    };
+    const ruleBasis = (rel: number, impact: string, effort: string, risk: string) => ({ relevance: `${rel} — fixed by the Parallax matrix rule.`, impact, effort, risk });
     const majority = withIt.length >= Math.max(1, Math.ceil(investigated.length / 2));
 
     if (own && POSITIVE.has(own.status) && withIt.length <= Math.floor(investigated.length / 3)) {
@@ -55,6 +101,7 @@ export function matrixRecommendations(ctx: RunContext): Draft[] {
         implementationDirection: `Add regression tests and documentation that protect "${d.name}". Make the capability visible in onboarding and public materials.`,
         acceptanceCriteria: [`Automated tests cover the core "${d.name}" workflow.`, "Public documentation describes the capability accurately."],
         impact: 2, relevance: 3, risk: 1,
+        basis: ruleBasis(3, "2 — rule default: protecting a possible differentiator.", "S — rule default: tests and documentation only.", "1 — rule default: low regression risk."),
       });
     } else if (own && (own.status === "absent" || (own.status === "unknown" && run.input.stage === "idea" && !userCap(d))) && majority) {
       drafts.push({
@@ -70,6 +117,7 @@ export function matrixRecommendations(ctx: RunContext): Draft[] {
         implementationDirection: `Design a minimal version of "${d.name}" that fits the existing workflow and constraints.`,
         acceptanceCriteria: [`A user can complete the primary "${d.name}" task end-to-end.`, "Existing workflows are unaffected (regression suite passes)."],
         impact: 2, relevance: 2, risk: 2,
+        basis: ruleBasis(2, "2 — rule default: competitor prevalence suggests expectation, not proven value.", "M — rule default for a new capability.", "2 — rule default: new scope can dilute focus."),
       });
     } else if (own && own.status === "unknown" && majority) {
       const stated = userCap(d);
@@ -83,9 +131,11 @@ export function matrixRecommendations(ctx: RunContext): Draft[] {
         expectedValue: "Resolves an unknown cheaply; may reveal a documentation gap rather than a feature gap.",
         effort: "S", risks: "Low; time spent auditing.",
         dependencies: [], invalidatedIf: [`${run.input.name} already documents "${d.name}" in a source Parallax did not retrieve.`],
-        implementationDirection: `Audit the codebase and documentation for "${d.name}". If present, document it publicly; if absent, record a decision on whether to add it.`,
-        acceptanceCriteria: [`A written finding states whether "${d.name}" exists, with file or documentation references.`, "If present, public documentation is updated."],
+        implementationDirection: `Investigation only. Audit the codebase and documentation for "${d.name}" and record where it exists, or record a decision on whether it should be added. Do not change product code as part of this investigation.`,
+        acceptanceCriteria: [`A written finding states whether "${d.name}" exists, with file or documentation references.`, "A recorded decision for any follow-up, to be reviewed separately.", "No product code, configuration or public material is changed as part of this investigation."],
         impact: 2, relevance: 2, risk: 1,
+        fieldOrigin: "parallax_investigation" as const,
+        basis: ruleBasis(2, "2 — rule default: resolves an unknown.", "S — rule default: an audit.", "1 — rule default: no product change."),
       });
     } else if (own?.status === "partial" && withIt.length >= 1) {
       drafts.push({
@@ -101,6 +151,22 @@ export function matrixRecommendations(ctx: RunContext): Draft[] {
         implementationDirection: `Identify the specific limitations of the current "${d.name}" support and address the highest-value one.`,
         acceptanceCriteria: [`The documented limitation of "${d.name}" is resolved or explicitly documented as a non-goal.`],
         impact: 2, relevance: 3, risk: 1,
+        basis: ruleBasis(3, "2 — rule default: extends an existing capability.", "M — rule default.", "1 — rule default."),
+      });
+    } else if (own?.status === "disputed") {
+      drafts.push({
+        ...common,
+        title: `Investigate: conflicting documentation for ${d.name}`,
+        category: "INVESTIGATE",
+        problem: `${run.input.name}'s retrieved documentation both describes and denies "${d.name}".`,
+        evidenceIds: own.evidenceIds,
+        rationale: "Contradictory self-documentation misleads users and makes any comparison unreliable.",
+        expectedValue: "Accurate documentation of the capability's real state.",
+        risks: "Low.", dependencies: [], invalidatedIf: ["The passages refer to different editions or versions."],
+        ...investigationScope(`the product's documentation both describes and denies "${d.name}".`),
+        fieldOrigin: "parallax_investigation" as const,
+        impact: 2, relevance: 2, risk: 1,
+        basis: ruleBasis(2, "2 — rule default.", "S — an audit.", "1 — no product change."),
       });
     }
   }
@@ -113,35 +179,48 @@ export function synthesisRecommendations(ctx: RunContext, recs: SynthesisRec[]):
   const drafts: Draft[] = [];
   const categories = new Set<string>(DecisionCategory.options);
   for (const r of recs) {
-    let category = (categories.has(r.category) ? r.category : "INVESTIGATE") as Recommendation["category"];
+    const proposed = (categories.has(r.category) ? r.category : "INVESTIGATE") as Recommendation["category"];
+    let category = proposed;
     const { grounded, providerOnly } = countGrounding(ctx, r.evidenceIds);
+    const profile = evidenceProfile(ctx, r.evidenceIds);
     let downgradeNote: string | null = null;
-    if (grounded === 0 && !["INVESTIGATE", "AVOID"].includes(category)) {
-      downgradeNote = `Originally proposed as ${category}; downgraded to INVESTIGATE because no grounded evidence supports it${providerOnly ? " (provider-attributed sources only)" : ""}.`;
+    if ((grounded === 0 || profile.contradicted) && !["INVESTIGATE", "AVOID"].includes(category)) {
+      downgradeNote = `Originally proposed as ${category}; downgraded to INVESTIGATE because ${profile.contradicted ? "a related finding is contradicted by grounded evidence" : `no grounded evidence supports it${providerOnly ? " (provider-attributed sources only)" : ""}`}. The original implementation proposal is kept for reference only and is not part of any approvable scope.`;
       category = "INVESTIGATE";
       downgraded++;
     }
+    const scope = downgradeNote ? investigationScope(r.problem || r.title) : null;
+    const relevance = objectivesRelevance(ctx, `${r.title} ${r.problem}`);
+    const impact = r.impact === "high" ? 3 : r.impact === "low" ? 1 : 2;
+    const effort = (scope?.effort ?? (["S", "M", "L"].includes(r.effort) ? r.effort : "M")) as Recommendation["effort"];
+    const risk = ["REMOVE", "MODIFY"].includes(category) ? 2 : r.risks && /break|regress|security|privacy|legal|churn/i.test(r.risks) ? 2 : 1;
     drafts.push({
       title: downgradeNote ? `Investigate: ${r.title.replace(/^(add|improve|modify|remove|preserve)\s*:?\s*/i, "")}` : r.title,
       category,
+      fieldOrigin: downgradeNote ? "parallax_investigation" : "provider_generated",
+      originalProposal: downgradeNote ? { category: proposed, title: r.title, implementationDirection: r.implementationDirection, acceptanceCriteria: r.acceptanceCriteria } : null,
       problem: r.problem || r.title,
       evidenceIds: r.evidenceIds,
       rationale: r.rationale || "No rationale provided.",
       expectedValue: r.expectedValue || "Not estimated.",
-      effort: (["S", "M", "L"].includes(r.effort) ? r.effort : "M") as Recommendation["effort"],
+      effort,
       risks: r.risks || "Not stated.",
       dependencies: r.dependencies,
       constraints: constraintsList(ctx),
       invalidatedIf: r.invalidatedIf.length ? r.invalidatedIf : ["Cited evidence proves outdated or inaccurate."],
-      implementationDirection: r.implementationDirection || "To be defined during implementation planning.",
-      acceptanceCriteria: r.acceptanceCriteria,
-      nonGoals: r.nonGoals,
+      implementationDirection: scope?.implementationDirection ?? (r.implementationDirection || "To be defined during implementation planning."),
+      acceptanceCriteria: scope?.acceptanceCriteria ?? r.acceptanceCriteria,
+      nonGoals: scope?.nonGoals ?? r.nonGoals,
       origin: "synthesis",
       dimensionId: ctx.run.dimensions.find((d) => termSupport(d.name, r.title) >= 0.5)?.id ?? null,
       downgradeNote,
-      impact: r.impact === "high" ? 3 : r.impact === "low" ? 1 : 2,
-      relevance: objectivesRelevance(ctx, `${r.title} ${r.problem}`),
-      risk: ["REMOVE", "MODIFY"].includes(category) ? 2 : r.risks && /break|regress|security|privacy|legal|churn/i.test(r.risks) ? 2 : 1,
+      impact, relevance, risk,
+      basis: {
+        relevance: relevanceBasis(relevance),
+        impact: `${impact} — Olostep Answers estimated "${r.impact || "medium"}" impact (an AI estimate, not a measurement).`,
+        effort: scope ? "S — investigation only." : `${effort} — Olostep Answers estimate.`,
+        risk: `${risk} — ${risk === 2 ? (["REMOVE", "MODIFY"].includes(category) ? "changes existing behavior" : "stated risks mention regression, security, privacy, legal or churn") : "no elevated risk terms stated"}.`,
+      },
     });
   }
   return { drafts, downgraded };
@@ -167,11 +246,14 @@ export function decide(ctx: RunContext): void {
     if (!merged.some((m) => similar(m, d, run.dimensions))) merged.push(d);
   }
   const recs: Recommendation[] = merged.map((d) => {
-    const { grounded, providerOnly } = countGrounding(ctx, d.evidenceIds);
-    const confidence = confidenceFrom(grounded, providerOnly, false);
+    const { confidence, basis } = confidenceFrom(evidenceProfile(ctx, d.evidenceIds));
     const score = computeScore({ relevance: d.relevance, impact: d.impact, confidence, effort: d.effort, risk: d.risk });
-    const { impact: _i, relevance: _r, risk: _k, ...rest } = d;
-    return { ...rest, id: "", confidence, score, priority: priorityOf(score.total), review: { status: "pending", note: "", reviewedAt: null } };
+    const { impact: _i, relevance: _r, risk: _k, basis: b, ...rest } = d;
+    return {
+      ...rest, id: "", confidence, confidenceBasis: basis, score, priority: priorityOf(score.total),
+      scoreBasis: { ...b, evidence: `${score.evidence} — ${confidence} confidence: ${basis.join(" ")}` },
+      review: { status: "pending", note: "", reviewedAt: null }, approval: null, reviewHistory: [],
+    };
   });
   recs.sort((a, b) => b.score.total - a.score.total);
   run.recommendations = recs.slice(0, MAX_RECOMMENDATIONS).map((r, i) => ({ ...r, id: `R${i + 1}` }));

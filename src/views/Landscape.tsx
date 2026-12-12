@@ -2,7 +2,7 @@ import { useContext } from "react";
 import type { Run } from "../../shared/schemas";
 import { Badge, CELL_META, EmptyState, EvidenceContext, EvidenceRefs, SafeLink, SectionHeading } from "../components/ui";
 
-const KIND_LABEL = { direct: "Direct", indirect: "Indirect", open_source: "Open source", alternative_approach: "Alternative approach" } as const;
+const KIND_LABEL = { direct: "Direct", indirect: "Indirect", open_source: "Open source", alternative_approach: "Alternative approach", general_purpose: "General-purpose tool" } as const;
 const CORROB = {
   search_and_answer: { label: "Corroborated by search", tone: "emerald" },
   answer_only: { label: "Synthesis only", tone: "amber" },

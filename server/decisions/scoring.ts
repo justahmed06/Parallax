@@ -28,11 +28,43 @@ export function priorityOf(total: number): Recommendation["priority"] {
   return total >= 11 ? "P1" : total >= 7 ? "P2" : "P3";
 }
 
-/** Confidence from the grounding quality of cited evidence and the verification outcome. */
-export function confidenceFrom(groundedCount: number, providerOnlyCount: number, contradicted: boolean): Recommendation["confidence"] {
-  if (contradicted) return "assumption";
-  if (groundedCount >= 2) return "high";
-  if (groundedCount === 1) return "moderate";
-  if (providerOnlyCount > 0) return "low";
-  return "assumption";
+/** What the cited evidence actually establishes, independent of how many rows cite it (OMEGA-02). */
+export interface EvidenceProfile {
+  grounded: number;
+  providerOnly: number;
+  /** Distinct publishers among grounded evidence (several excerpts of one README count once). */
+  publishers: number;
+  /** Publishers that are neither the subject nor a competitor (independent coverage or genuine reviews). */
+  independentPublishers: number;
+  /** Every grounded item is a search listing or a user statement. */
+  weakOnly: boolean;
+  contradicted: boolean;
+  disputed: boolean;
+  linkedPartial: boolean;
+  linkedUnsupported: boolean;
+}
+
+/** Conservative, explainable confidence. Returns the level and the reasons that produced it. */
+export function confidenceFrom(p: EvidenceProfile): { confidence: Recommendation["confidence"]; basis: string[] } {
+  const basis: string[] = [];
+  if (p.contradicted) return { confidence: "assumption", basis: ["Contradicted by grounded evidence."] };
+  if (!p.grounded) {
+    return p.providerOnly
+      ? { confidence: "low", basis: ["Only provider citations Parallax has not inspected."] }
+      : { confidence: "assumption", basis: ["No grounded evidence."] };
+  }
+  if (p.weakOnly) return { confidence: "low", basis: ["Only search listings or user statements; neither confirms a claim."] };
+  let level: Recommendation["confidence"] = "moderate";
+  basis.push(`${p.grounded} grounded excerpt(s) from ${p.publishers} publisher(s)${p.independentPublishers ? `, ${p.independentPublishers} independent` : ", none independent"}.`);
+  if (p.publishers >= 2 && p.independentPublishers >= 1) level = "high";
+  else basis.push(p.publishers < 2 ? "A single source: no independent corroboration." : "No independent source: self-published material only.");
+  if (p.linkedPartial && level === "high") {
+    level = "moderate";
+  }
+  if (p.linkedPartial) basis.push("A related finding is only partially supported.");
+  if (p.disputed || p.linkedUnsupported) {
+    level = "low";
+    basis.push(p.disputed ? "Cited evidence includes a disputed capability (passages both describe and deny it)." : "A related finding is unsupported.");
+  }
+  return { confidence: level, basis };
 }

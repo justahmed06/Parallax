@@ -42,7 +42,7 @@ export function App() {
 
   useEffect(() => {
     api.health().then(setHealth, () => setHealth(null));
-    if (!route.runId) api.listRuns().then(setHistory, () => undefined);
+    if (!route.runId) api.listRuns().then((l) => setHistory(l.runs), () => undefined);
   }, [route.runId]);
 
   // Load + poll the active run

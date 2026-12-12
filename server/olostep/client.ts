@@ -10,13 +10,20 @@
 
 export const OLOSTEP_BASE_URL = "https://api.olostep.com";
 
-/** Published per-call credit costs (docs, 2026). Used for reservation; actual usage recorded when returned. */
+/**
+ * Estimated per-call credits used for reservation, from the provider's published feature docs (checked 2026-12-12):
+ * scrape 1, llm_extract 10 per scrape, search 15, answers 20. The extraction estimate adds the base scrape credit to stay
+ * conservative. These are estimates: reconciliation uses the provider-reported charge where one is returned (Answers reports none).
+ */
 export const CREDIT_COST = {
   scrape: 1,
-  scrapeLlmExtract: 11, // 10 for llm_extract + 1 scrape, reserved conservatively
+  scrapeLlmExtract: 11,
   search: 15,
   answer: 20,
 } as const;
+
+/** Hard ceiling on bytes read from any provider response (OMEGA-09). */
+export const MAX_RESPONSE_BYTES = 8 * 1024 * 1024;
 
 export type FetchLike = (input: string, init: RequestInit) => Promise<Response>;
 
@@ -26,13 +33,59 @@ export class OlostepError extends Error {
     readonly status: number,
     readonly code: string,
     readonly retryable: boolean,
+    /** Provider-requested wait from a Retry-After header, when present. */
+    readonly retryAfterMs: number | null = null,
   ) {
     super(message);
     this.name = "OlostepError";
   }
 }
 
+/** HTTP statuses worth one retry: rate limiting and transient upstream failures only. */
+export function isRetryableStatus(status: number): boolean {
+  return status === 429 || status === 502 || status === 503 || status === 504 || status === 408;
+}
+
+export function parseRetryAfter(value: string | null, now = Date.now()): number | null {
+  if (!value) return null;
+  const secs = Number(value);
+  if (Number.isFinite(secs) && secs >= 0) return Math.round(secs * 1000);
+  const at = Date.parse(value);
+  return Number.isFinite(at) ? Math.max(0, at - now) : null;
+}
+
+// eslint-disable-next-line no-control-regex -- stripping control characters from diagnostics is the intent
+const CONTROL_CHARS = /[\u0000-\u001f\u007f]/g;
+const redact = (m: string) =>
+  m.replace(/Bearer\s+\S+/gi, "Bearer [redacted]").replace(CONTROL_CHARS, " ").replace(/\s+/g, " ").trim().slice(0, 200);
+
+/** Read a response body with a real byte ceiling, aborting the stream as soon as it is exceeded. */
+export async function readBounded(res: Response, maxBytes = MAX_RESPONSE_BYTES): Promise<string> {
+  const declared = Number(res.headers.get("content-length"));
+  if (Number.isFinite(declared) && declared > maxBytes) {
+    await res.body?.cancel().catch(() => undefined);
+    throw new OlostepError("Olostep response exceeded the size limit", res.status, "oversized", false);
+  }
+  if (!res.body) return "";
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let total = 0;
+  let text = "";
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.byteLength;
+    if (total > maxBytes) {
+      await reader.cancel().catch(() => undefined);
+      throw new OlostepError("Olostep response exceeded the size limit", res.status, "oversized", false);
+    }
+    text += decoder.decode(value, { stream: true });
+  }
+  return text + decoder.decode();
+}
+
 export interface ScrapeResult {
+  /** Provider response id; empty when the provider omitted it (never invented). */
   id: string;
   url: string;
   markdown: string;
@@ -134,11 +187,17 @@ export class OlostepClient {
     } catch (err) {
       if (signal?.aborted) throw new OlostepError("Request cancelled", 0, "cancelled", false);
       if (timeout.aborted) throw new OlostepError(`Olostep request timed out after ${this.timeoutMs} ms`, 0, "timeout", true);
-      throw new OlostepError(`Network error contacting Olostep: ${(err as Error).message}`, 0, "network", true);
+      throw new OlostepError(`Network error contacting Olostep: ${redact((err as Error).message)}`, 0, "network", true);
     }
 
-    const text = await res.text();
-    if (text.length > 12_000_000) throw new OlostepError("Olostep response exceeded size limit", res.status, "oversized", false);
+    let text: string;
+    try {
+      text = await readBounded(res);
+    } catch (err) {
+      if (err instanceof OlostepError) throw err;
+      if (signal?.aborted) throw new OlostepError("Request cancelled", 0, "cancelled", false);
+      throw new OlostepError("Olostep response could not be read", 0, timeout.aborted ? "timeout" : "network", !signal?.aborted);
+    }
     let data: Record<string, unknown> = {};
     try {
       data = obj(text ? JSON.parse(text) : {});
@@ -148,15 +207,26 @@ export class OlostepClient {
 
     if (!res.ok) {
       const errObj = obj(data.error);
-      const code = str(errObj.code) || str(errObj.type) || `http_${res.status}`;
-      const message = str(errObj.message) || str(data.message) || `Olostep request failed (HTTP ${res.status})`;
-      const retryable = res.status === 429 || res.status >= 500;
-      let friendly = message;
+      const code = (str(errObj.code) || str(errObj.type) || str(data.code) || `http_${res.status}`).replace(/[^\w.-]/g, "").slice(0, 60);
+      const message = redact(str(errObj.message) || str(data.message) || `Olostep request failed (HTTP ${res.status})`);
+      const retryAfter = parseRetryAfter(res.headers.get("retry-after"));
+      // A timeout the provider marks safe to retry is retryable; other 5xx (e.g. 500, 501) are not retried blindly.
+      const retryable = isRetryableStatus(res.status) || code === "scrape_poll_timeout";
+      let friendly = `Olostep error ${res.status} (${code}): ${message}`;
       if (res.status === 401 || res.status === 402) friendly = `Olostep rejected the API key or the account has no remaining credits (${message})`;
       if (res.status === 429) friendly = "Olostep rate limit reached";
-      throw new OlostepError(friendly, res.status, code, retryable);
+      throw new OlostepError(friendly, res.status, code, retryable, retryAfter);
     }
     return data;
+  }
+
+  /** Endpoint envelope check: a 2xx without the documented `result` object is a contract violation, not data. */
+  private envelope(data: Record<string, unknown>, endpoint: string): Record<string, unknown> {
+    const result = data.result;
+    if (!result || typeof result !== "object" || Array.isArray(result)) {
+      throw new OlostepError(`Olostep ${endpoint} response did not match the documented envelope (missing result object)`, 200, "invalid_envelope", false);
+    }
+    return result as Record<string, unknown>;
   }
 
   async scrape(params: { url: string; llmExtractSchema?: Record<string, unknown>; signal?: AbortSignal }): Promise<ScrapeResult> {
@@ -167,11 +237,14 @@ export class OlostepClient {
     };
     if (params.llmExtractSchema) body.llm_extract = { schema: params.llmExtractSchema };
     const data = await this.request("POST", "/v1/scrapes", body, params.signal);
-    const result = obj(data.result);
+    const result = this.envelope(data, "scrape");
     const meta = obj(result.page_metadata);
+    if (typeof result.markdown_content !== "string" && result.markdown_content !== null && result.markdown_content !== undefined) {
+      throw new OlostepError("Olostep scrape response had a non-text markdown_content", 200, "invalid_envelope", false);
+    }
     return {
       id: str(data.id),
-      url: str(data.url_to_scrape) || params.url,
+      url: str(data.url_to_scrape) || str(data.url) || params.url,
       markdown: str(result.markdown_content).slice(0, MAX_MARKDOWN),
       json: parseJsonContent(result.json_content),
       title: str(meta.title) || null,
@@ -182,8 +255,9 @@ export class OlostepClient {
 
   async search(params: { query: string; limit?: number; signal?: AbortSignal }): Promise<SearchResult> {
     const data = await this.request("POST", "/v1/searches", { query: params.query, limit: params.limit ?? 10 }, params.signal);
-    const result = obj(data.result);
-    const rawLinks = Array.isArray(result.links) ? result.links : [];
+    const result = this.envelope(data, "search");
+    if (!Array.isArray(result.links)) throw new OlostepError("Olostep search response had no links array", 200, "invalid_envelope", false);
+    const rawLinks = result.links as unknown[];
     const links: SearchLink[] = rawLinks
       .map((l) => obj(l))
       .map((l) => ({ url: str(l.url), title: str(l.title).slice(0, 300), description: str(l.description).slice(0, 600) }))
@@ -193,12 +267,12 @@ export class OlostepClient {
 
   async answer(params: { task: string; jsonFormat: Record<string, unknown>; signal?: AbortSignal }): Promise<AnswerResult> {
     const data = await this.request("POST", "/v1/answers", { task: params.task, json_format: params.jsonFormat }, params.signal);
-    const result = obj(data.result);
+    const result = this.envelope(data, "answers");
     const sources = (Array.isArray(result.sources) ? result.sources : []).filter((s): s is string => typeof s === "string").slice(0, 50);
     return {
       id: str(data.id),
       json: parseJsonContent(result.json_content),
-      text: typeof data.result === "string" ? data.result : null,
+      text: null,
       sources,
       creditsConsumed: num(data.credits_consumed),
     };

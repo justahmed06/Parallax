@@ -2,17 +2,27 @@ import { existsSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import express from "express";
-import { config } from "./config.js";
+import { config, loopbackBindError } from "./config.js";
 import { createApp } from "./app.js";
 import { RunStore } from "./store.js";
+
+const bindError = loopbackBindError(config.host);
+if (bindError) {
+  console.error(bindError);
+  process.exit(1);
+}
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const clientDir = path.resolve(here, "../client");
 const production = existsSync(path.join(clientDir, "index.html")) && here.replace(/\\/g, "/").endsWith("dist/server");
 
+const store = new RunStore(config.dataDir);
+const recovered = await store.recoverOrphans();
+if (recovered.length) console.warn(`Marked ${recovered.length} run(s) left in progress by a previous server process as interrupted (not resumed).`);
+
 const app = createApp(
   {
-    store: new RunStore(config.dataDir),
+    store,
     getApiKey: () => config.olostepKey,
     defaults: {
       maxCredits: config.maxCreditsPerRun,
@@ -43,7 +53,4 @@ app.listen(config.port, config.host, (error?: Error) => {
   }
   console.info(`Parallax ${production ? "(production)" : "(development)"} — http://${config.host === "127.0.0.1" ? "localhost" : config.host}:${config.port}`);
   console.info(`Olostep API key: ${config.olostepKey ? "configured" : "NOT configured — set OLOSTEP_API_KEY in .env"}`);
-  if (!["127.0.0.1", "localhost", "::1"].includes(config.host)) {
-    console.warn("WARNING: Parallax is bound to a non-loopback address. It has no authentication; do not expose it publicly.");
-  }
 });

@@ -1,6 +1,6 @@
 import { useState } from "react";
 import type { Recommendation, ReviewStatus, Run } from "../../shared/schemas";
-import { api } from "../api";
+import { api, type RunView } from "../api";
 import { Badge, Button, CATEGORY_META, EmptyState, EvidenceRefs, SectionHeading } from "../components/ui";
 
 const REVIEW_TONE = { pending: "sage", approved: "emerald", rejected: "crimson", deferred: "amber" } as const;
@@ -24,7 +24,7 @@ function RecCard({ rec, run, onChange, readOnly }: { rec: Recommendation; run: R
     setBusy(status);
     setError(null);
     try {
-      onChange(await api.review(run.id, rec.id, status, note));
+      onChange(await api.review(run.id, rec.id, status, note, (run as RunView).compat?.scopes[rec.id]?.hash));
     } catch (e) {
       setError((e as Error).message);
     } finally {

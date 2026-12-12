@@ -90,6 +90,8 @@ export const CELL_META: Record<CellStatus, { label: string; glyph: string; tone:
   confirmed: { label: "Confirmed", glyph: "●", tone: "emerald", hint: "Documented in public repository docs (quote located)" },
   claimed: { label: "Claimed", glyph: "◐", tone: "gold", hint: "Stated on the vendor's own marketing page (quote located)" },
   partial: { label: "Partial", glyph: "◑", tone: "amber", hint: "Page describes limited support (quote located)" },
+  conditional: { label: "Conditional", glyph: "◒", tone: "amber", hint: "Available only on a plan, edition or release (quote located)" },
+  disputed: { label: "Disputed", glyph: "◇", tone: "crimson", hint: "Retrieved passages both support and deny it" },
   absent: { label: "Absent", glyph: "○", tone: "crimson", hint: "Page explicitly states it is not supported" },
   unknown: { label: "Unknown", glyph: "·", tone: "sage", hint: "No evidence found — not proof of absence" },
 };

@@ -1,8 +1,10 @@
-import type { Evidence, Finding, VerificationSummary } from "../../shared/schemas.js";
+import type { Evidence, Finding, SourceRole, VerificationSummary } from "../../shared/schemas.js";
 import type { RunContext } from "./context.js";
 import { BudgetExceededError, CancelledError } from "./gateway.js";
 import type { InvestigationStats } from "./investigate.js";
-import { cleanText, normalizeForMatch, normalizeName, termSupport } from "./text.js";
+import { classificationForRole, pageRecord, publisherOf, redactDiagnostic, retrievalProblem, roleFor, roleLimitation, type PageRecord } from "./provenance.js";
+import { pageText } from "./semantics.js";
+import { cleanText, contentTokens, normalizeForMatch, normalizeName, termSupport } from "./text.js";
 import { scrapePage } from "./understand.js";
 
 const GROUNDED = new Set<Evidence["grounding"]>(["verbatim", "near_verbatim", "listing", "user_supplied"]);
@@ -10,11 +12,16 @@ const GROUNDED = new Set<Evidence["grounding"]>(["verbatim", "near_verbatim", "l
 export const ABSENCE_ASSERTION = /\b(lacks?|lacking|missing|absent|has no|have no|offers no|provides no|no support for|without (?:any |a |an )?\w+|does(?: not|n'?t) (?:support|offer|provide|include|allow|have)|cannot|can'?t|unable to)\b/i;
 /** Hedged statements about missing evidence must not be read as absence claims. */
 export const HEDGED = /\b(not (?:yet )?(?:established|confirmed|verified|documented|clear)|does(?: not|n'?t) (?:establish|confirm|show|state|mean)|unclear|unknown|no evidence|not mentioned|whether)\b/i;
-export const SUPPORT_THRESHOLD = 0.35;
-export const RETRIEVAL_THRESHOLD = 0.5;
+/** A clause is supported when ONE passage shares at least this share of its key terms. */
+export const CLAUSE_THRESHOLD = 0.5;
+export const CLAUSE_PARTIAL_THRESHOLD = 0.3;
+export const RETRIEVAL_THRESHOLD = CLAUSE_THRESHOLD;
+export const RETRIEVAL_PARTIAL_THRESHOLD = CLAUSE_PARTIAL_THRESHOLD;
 const MAX_INDEPENDENT_RETRIEVALS = 3;
-
-export const RETRIEVAL_PARTIAL_THRESHOLD = 0.3;
+const COMPARATIVE = new Set<Finding["kind"]>(["competitive_advantage", "competitor_advantage", "competitor_shortcoming"]);
+/** Roles that can never fully support a claim on their own. */
+const WEAK_ROLES = new Set<SourceRole>(["search_listing", "user_input"]);
+const SELF_PUBLISHED = new Set<SourceRole>(["vendor_marketing", "vendor_about_other", "marketplace_listing", "self_documentation"]);
 
 /** Best-matching passage (window of up to 3 consecutive sentences) in a page for a statement. */
 export function bestPassage(statement: string, page: string): { passage: string; support: number } {
@@ -34,13 +41,44 @@ export function bestPassage(statement: string, page: string): { passage: string;
   return best;
 }
 
+/** Split a claim into independently checkable clauses. */
+export function clausesOf(statement: string): string[] {
+  const parts = statement
+    .split(/;|\.\s+|,\s*(?:and|but|while|whereas|although)\s+|\s+(?:but|while|whereas|although|and also)\s+|,\s*(?=which\b)/i)
+    .map((s) => s.trim())
+    .filter((s) => contentTokens(s).length >= 2);
+  return parts.length ? parts : [statement];
+}
+
+type ClauseCheck = NonNullable<Finding["assessment"]>["clauses"][number];
+
+/** Each clause must be supported by a single passage; overlap is never pooled across passages. Order-independent. */
+export function checkClauses(statement: string, passages: { id: string; passage: string }[]): ClauseCheck[] {
+  const sorted = [...passages].sort((a, b) => a.id.localeCompare(b.id));
+  return clausesOf(statement).map((text) => {
+    let best = { id: null as string | null, support: 0 };
+    for (const p of sorted) {
+      const s = termSupport(text, p.passage);
+      if (s > best.support + 1e-9) best = { id: p.id, support: s };
+    }
+    const status = best.support >= CLAUSE_THRESHOLD ? "supported" : best.support >= CLAUSE_PARTIAL_THRESHOLD ? "partially_supported" : "unsupported";
+    return { text: cleanText(text, 240), status, evidenceId: best.id, support: Math.round(best.support * 100) / 100 };
+  });
+}
+
+export const roleOf = (e: Evidence): SourceRole =>
+  e.sourceRole ?? (e.grounding === "listing" ? "search_listing" : e.provider === "user" ? "user_input" : e.grounding === "provider_attributed" ? "provider_citation"
+    : e.sourceType === "repository" ? "self_documentation" : e.classification === "vendor_claim" ? "vendor_marketing" : "independent_coverage");
+
 /** Assess one finding against the evidence it cites. Pure; no I/O. */
-export function assessFinding(finding: Finding, ctx: Pick<RunContext, "run" | "registry">): Finding["verification"] & { classification: Finding["classification"] } {
+export function assessFinding(
+  finding: Finding,
+  ctx: Pick<RunContext, "run" | "registry">,
+): Finding["verification"] & { classification: Finding["classification"]; assessment?: Finding["assessment"] } {
   const cited = finding.evidenceIds.map((id) => ctx.registry.get(id)).filter((e): e is Evidence => !!e);
   const grounded = cited.filter((e) => GROUNDED.has(e.grounding));
   const providerOnly = cited.filter((e) => e.grounding === "provider_attributed");
 
-  // Unknown ≠ absent; and contradictions with the grounded matrix.
   const { run } = ctx;
   if (finding.kind !== "unknown" && ABSENCE_ASSERTION.test(finding.statement) && !HEDGED.test(finding.statement)) {
     const entities = [{ id: "product", name: run.input.name }, ...run.competitors.map((c) => ({ id: c.id, name: c.name }))];
@@ -52,8 +90,11 @@ export function assessFinding(finding: Finding, ctx: Pick<RunContext, "run" | "r
       .sort((a, b) => b.s - a.s)[0]?.d;
     if (entity && dim) {
       const cell = run.matrix.find((m) => m.entityId === entity.id && m.dimensionId === dim.id);
-      if (cell && ["confirmed", "claimed"].includes(cell.status)) {
-        return { status: "contradicted", method: "Matrix cross-check", detail: `Asserts a gap in "${dim.name}" for ${entity.name}, but grounded evidence ${cell.evidenceIds.join(", ")} shows it ${cell.status}.`, classification: "contradictory" };
+      if (cell && ["confirmed", "claimed", "partial", "conditional"].includes(cell.status)) {
+        return { status: "contradicted", method: "Matrix cross-check", detail: `Asserts a gap in "${dim.name}" for ${entity.name}, but evidence ${cell.evidenceIds.join(", ")} shows it ${cell.status}.`, classification: "contradictory" };
+      }
+      if (cell?.status === "disputed") {
+        return { status: "partially_supported", method: "Matrix cross-check", detail: `Asserts a gap in "${dim.name}" for ${entity.name}; the source both describes and denies it (${cell.evidenceIds.join(", ")}).`, classification: "contradictory" };
       }
       if (cell && cell.status === "unknown") {
         return { status: "unsupported", method: "Matrix cross-check", detail: `Asserts absence of "${dim.name}" for ${entity.name}, but evidence is only missing — missing evidence is not proof of absence.`, classification: "assumption" };
@@ -62,17 +103,59 @@ export function assessFinding(finding: Finding, ctx: Pick<RunContext, "run" | "r
   }
 
   if (grounded.length) {
-    const support = termSupport(finding.statement, grounded.map((e) => e.passage).join(" "));
-    const pct = Math.round(support * 100);
-    if (support >= SUPPORT_THRESHOLD) {
-      return { status: "supported", method: "Cited-evidence lexical check", detail: `${grounded.length} grounded source(s); ${pct}% of the statement's key terms appear in cited passages. Reasoned conclusion, not independently tested.`, classification: "inference" };
+    const clauses = checkClauses(finding.statement, grounded.map((e) => ({ id: e.id, passage: e.passage })));
+    const used = grounded.filter((e) => clauses.some((c) => c.evidenceId === e.id && c.status !== "unsupported"));
+    const publishers = new Set(used.map((e) => e.publisher ?? publisherOf(e.url) ?? e.id));
+    const roles = [...new Set(used.map(roleOf))].sort();
+    const subjects = new Set(used.map((e) => e.subject));
+    const limitations: string[] = [];
+    let status: Finding["verification"]["status"] = clauses.every((c) => c.status === "supported")
+      ? "supported"
+      : clauses.some((c) => c.status !== "unsupported")
+        ? "partially_supported"
+        : "unsupported";
+    if (status === "supported" && used.every((e) => WEAK_ROLES.has(roleOf(e)))) {
+      status = "partially_supported";
+      limitations.push("Only search listings or your own statements support it; neither can confirm a claim on its own.");
     }
-    return { status: "partially_supported", method: "Cited-evidence lexical check", detail: `Cited grounded evidence is related but shares only ${pct}% of key terms; the conclusion goes beyond what the passages state.`, classification: "inference" };
+    if (status === "supported" && COMPARATIVE.has(finding.kind) && subjects.size < 2) {
+      status = "partially_supported";
+      limitations.push(`A comparative claim, but the supporting evidence describes only ${[...subjects][0] ?? "one side"}.`);
+    }
+    if (publishers.size === 1 && used.length > 1) limitations.push("All supporting excerpts come from one publisher: one source, not independent corroboration.");
+    const selfOnly = used.length > 0 && used.every((e) => SELF_PUBLISHED.has(roleOf(e)));
+    if (selfOnly) limitations.push("Supported only by self-published material (documentation or marketing); not independently tested.");
+    const userOnly = used.length > 0 && used.every((e) => roleOf(e) === "user_input");
+    const ok = clauses.filter((c) => c.status === "supported").length;
+    const detail = `${ok}/${clauses.length} clause(s) supported by a single cited passage; ${publishers.size} distinct publisher(s). ${limitations.join(" ")}`.trim();
+    return {
+      status,
+      method: "Clause-level check against individual cited passages",
+      detail: status === "unsupported" ? `Cited evidence does not support the claim's clauses. ${detail}` : detail,
+      classification: status === "unsupported" ? "assumption" : userOnly ? "user_provided" : selfOnly && used.every((e) => roleOf(e) !== "self_documentation") ? "vendor_claim" : "inference",
+      assessment: { clauses, independentPublishers: publishers.size, sourceRoles: roles, limitations },
+    };
   }
   if (providerOnly.length) {
     return { status: "provider_attributed", method: "Provider citation only", detail: "Supported only by sources the provider cited; Parallax has not inspected them.", classification: "inference" };
   }
   return { status: "unsupported", method: "Reference integrity", detail: "No valid evidence is cited. Treated as an unverified assumption.", classification: "assumption" };
+}
+
+export type RetrievalOutcome = { url: string; status: "supported" | "partially_supported" | "unsupported" | "failed"; support: number; evidenceId: string | null; cached: boolean };
+const RANK = { supported: 3, partially_supported: 2, unsupported: 1, failed: 0 } as const;
+
+/** Combine independent retrieval checks for one finding. The result does not depend on retrieval order. */
+export function aggregateRetrieval(outcomes: RetrievalOutcome[]): { status: "supported" | "partially_supported" | "unsupported" | null; detail: string; evidenceIds: string[] } {
+  const sorted = [...outcomes].sort((a, b) => a.url.localeCompare(b.url));
+  const checked = sorted.filter((o) => o.status !== "failed");
+  const best = checked.reduce<RetrievalOutcome | null>((b, o) => (!b || RANK[o.status] > RANK[b.status] || (RANK[o.status] === RANK[b.status] && o.support > b.support) ? o : b), null);
+  const parts = sorted.map((o) => `${o.url} → ${o.status.replace(/_/g, " ")}${o.status === "failed" ? "" : ` (${Math.round(o.support * 100)}% of key terms${o.cached ? ", page already retrieved" : ""})`}`);
+  return {
+    status: best ? (best.status as "supported" | "partially_supported" | "unsupported") : null,
+    detail: `Independent retrieval of cited sources: ${parts.join("; ")}.`,
+    evidenceIds: [...new Set(sorted.filter((o) => o.evidenceId && o.status !== "unsupported").map((o) => o.evidenceId!))].sort(),
+  };
 }
 
 /** Stage E — Verify. */
@@ -83,12 +166,12 @@ export async function verify(ctx: RunContext, stats: InvestigationStats): Promis
     quotesUngrounded: stats.quotesChecked - stats.quotesGrounded, findingsSupported: 0, findingsPartial: 0, findingsProviderOnly: 0,
     findingsUnsupported: 0, contradictions: 0, sourcesIndependentlyRetrieved: 0, recommendationsDowngraded: 0,
     notes: [
-      "Verification is mechanical: reference integrity, quote location in retrieved page text, lexical support and matrix cross-checks. It is not human fact-checking.",
+      "Verification is mechanical: reference integrity, quote location in retrieved page text, per-passage relevance and polarity rules, clause-level lexical support and matrix cross-checks. It is not human fact-checking.",
       "Synthesis was produced by Olostep Answers; Parallax does not treat an AI reviewing AI output as independent verification.",
+      "Multiple excerpts from one publisher count as one source.",
     ],
   };
 
-  // 1) Reference integrity
   for (const f of run.findings) {
     summary.referencesChecked += f.evidenceIds.length;
     const v = registry.validate(f.evidenceIds);
@@ -106,14 +189,14 @@ export async function verify(ctx: RunContext, stats: InvestigationStats): Promis
     c.evidenceIds = registry.validate(c.evidenceIds).valid;
   }
 
-  // 2) First-pass assessment
   for (const f of run.findings) {
     const a = assessFinding(f, ctx);
     f.verification = { status: a.status, method: a.method, detail: a.detail };
     f.classification = a.classification;
+    if (a.assessment) f.assessment = a.assessment;
   }
 
-  // 3) Independent retrieval of provider-attributed sources for the most important claims
+  // Independent retrieval of provider-attributed sources for the most important claims.
   const targets = new Map<string, { statements: { finding?: Finding; text: string }[]; evidence: Evidence[] }>();
   const addTarget = (url: string, text: string, ev: Evidence, finding?: Finding) => {
     const t = targets.get(url) ?? { statements: [], evidence: [] };
@@ -124,7 +207,7 @@ export async function verify(ctx: RunContext, stats: InvestigationStats): Promis
   const priority = ["weakness", "competitor_advantage", "opportunity", "risk", "competitor_shortcoming", "strength"];
   const providerFindings = run.findings
     .filter((f) => f.verification.status === "provider_attributed")
-    .sort((a, b) => priority.indexOf(a.kind) - priority.indexOf(b.kind));
+    .sort((a, b) => priority.indexOf(a.kind) - priority.indexOf(b.kind) || a.id.localeCompare(b.id));
   for (const f of providerFindings) {
     for (const id of f.evidenceIds) {
       const e = registry.get(id);
@@ -135,57 +218,79 @@ export async function verify(ctx: RunContext, stats: InvestigationStats): Promis
     addTarget(e.url!, e.passage, e);
   }
 
+  const entityUrls = [run.input.websiteUrl, run.input.repoUrl, ...run.competitors.map((c) => c.url)].filter((u): u is string => !!u);
+  const entityNames = [run.input.name, ...run.competitors.map((c) => c.name)];
+  const outcomes = new Map<Finding, RetrievalOutcome[]>();
+  const record = (f: Finding | undefined, o: RetrievalOutcome) => {
+    if (f) outcomes.set(f, [...(outcomes.get(f) ?? []), o]);
+  };
   let retrieved = 0;
-  for (const [url, t] of targets) {
-    const cached = ctx.pages.get(url);
-    if (!cached && (retrieved >= MAX_INDEPENDENT_RETRIEVALS || !ctx.gateway.canAfford(1))) continue;
+  let cacheChecks = 0;
+  for (const [url, t] of [...targets].sort(([a], [b]) => a.localeCompare(b))) {
+    const cachedPage = ctx.pages.get(url);
+    if (!cachedPage && (retrieved >= MAX_INDEPENDENT_RETRIEVALS || !ctx.gateway.canAfford(1))) continue;
     try {
-      let page: { markdown: string; title: string | null };
-      if (cached) {
+      let page: PageRecord;
+      if (cachedPage) {
+        cacheChecks++;
         ctx.progress("verify", `Checking a provider-cited source against the page already retrieved: ${url}`);
-        page = { markdown: cached, title: null };
+        page = cachedPage;
       } else {
         retrieved++;
         ctx.progress("verify", `Independently retrieving a cited source: ${url}`);
-        page = await scrapePage(ctx, url, "Verify: retrieve provider-cited source");
-        if (!page.markdown.trim()) throw new Error("No readable text");
-        ctx.pages.set(url, page.markdown);
+        const res = await scrapePage(ctx, url, "Verify: retrieve provider-cited source");
+        const problem = retrievalProblem(res);
+        if (problem) throw new Error(`Retrieval unusable: ${problem}`);
+        page = pageRecord(url, res, pageText(res.markdown));
+        ctx.pages.set(url, page);
+        summary.sourcesIndependentlyRetrieved++;
       }
-      summary.sourcesIndependentlyRetrieved++;
+      const role = roleFor(url, null, entityUrls);
       for (const s of t.statements) {
         const best = bestPassage(s.text, page.markdown);
-        if (best.support >= RETRIEVAL_THRESHOLD) {
-          const id = registry.add({
-            url, title: page.title ?? url, sourceType: "third_party_page", provider: "olostep.scrape", retrievedAt: new Date().toISOString(),
-            passage: best.passage, subject: t.evidence[0]?.subject ?? run.input.name, subjectKind: t.evidence[0]?.subjectKind ?? "market",
-            retrievalStatus: "retrieved", grounding: "verbatim", classification: t.evidence[0]?.classification === "public_opinion" ? "public_opinion" : "observed",
-            limitations: [`Independently retrieved to check a provider citation; best passage shares ${Math.round(best.support * 100)}% of the claim's key terms.`],
+        const status = best.support >= RETRIEVAL_THRESHOLD ? "supported" : best.support >= RETRIEVAL_PARTIAL_THRESHOLD ? "partially_supported" : "unsupported";
+        let id: string | null = null;
+        if (status !== "unsupported" && best.passage) {
+          const passageNorm = normalizeForMatch(best.passage);
+          const mentioned = entityNames.filter((n) => normalizeName(n).length >= 4 && passageNorm.includes(n.toLowerCase()));
+          const cls = classificationForRole(role);
+          id = registry.add({
+            url, title: url, sourceType: "third_party_page", provider: "olostep.scrape",
+            // The page's ORIGINAL retrieval time, even when the check reuses an earlier retrieval.
+            retrievedAt: page.retrievedAt, passage: best.passage,
+            subject: mentioned.length === 1 ? mentioned[0]! : "Market (no single subject)",
+            subjectKind: mentioned.length === 1 ? (mentioned[0] === run.input.name ? "product" : "competitor") : "market",
+            retrievalStatus: "retrieved", grounding: "verbatim", classification: cls === "user_provided" ? "observed" : cls,
+            sourceRole: role, publisher: publisherOf(url), requestedUrl: url, providerReportedUrl: page.providerReportedUrl, providerResponseId: page.responseId,
+            contentHash: page.text.hash, contentLength: page.text.text.length, quoteMatch: "normalized", quoteLocation: null, context: null, extractorText: null,
+            publishedAt: null, lastUpdatedAt: null, relation: null,
+            limitations: [
+              roleLimitation(role),
+              `Best passage for a provider citation; shares ${Math.round(best.support * 100)}% of the claim's key terms${status === "partially_supported" ? " — the claim goes beyond what the page clearly states" : ""}.`,
+              ...(cachedPage ? ["Checked against the page Parallax had already retrieved earlier in this run (original retrieval time kept)."] : []),
+            ],
           });
-          if (s.finding) {
-            s.finding.evidenceIds.push(id);
-            s.finding.verification = { status: "supported", method: "Independent retrieval + lexical check", detail: `Source retrieved by Parallax; passage ${id} shares ${Math.round(best.support * 100)}% of key terms.` };
-          }
-        } else if (s.finding && best.support >= RETRIEVAL_PARTIAL_THRESHOLD) {
-          const id = registry.add({
-            url, title: page.title ?? url, sourceType: "third_party_page", provider: "olostep.scrape", retrievedAt: new Date().toISOString(),
-            passage: best.passage, subject: t.evidence[0]?.subject ?? run.input.name, subjectKind: t.evidence[0]?.subjectKind ?? "market",
-            retrievalStatus: "retrieved", grounding: "verbatim", classification: "observed",
-            limitations: [`Closest passage in the independently retrieved source; shares only ${Math.round(best.support * 100)}% of the claim's key terms.`],
-          });
-          s.finding.evidenceIds.push(id);
-          s.finding.verification = { status: "partially_supported", method: "Independent retrieval + lexical check", detail: `Source retrieved by Parallax; closest passage ${id} shares ${Math.round(best.support * 100)}% of key terms — the claim goes beyond what the page clearly states.` };
-        } else if (s.finding) {
-          s.finding.verification = { status: "unsupported", method: "Independent retrieval + lexical check", detail: `Cited source was retrieved but its closest passage shares only ${Math.round(best.support * 100)}% of the claim's key terms.` };
-          s.finding.classification = "assumption";
         }
+        record(s.finding, { url, status, support: best.support, evidenceId: id, cached: !!cachedPage });
       }
-      for (const e of t.evidence) e.limitations.push("Parallax later retrieved this URL during verification (see linked evidence).");
+      for (const e of t.evidence) if (!e.limitations.some((l) => l.startsWith("Parallax later checked"))) e.limitations.push("Parallax later checked this URL during verification (see linked evidence).");
     } catch (err) {
       if (err instanceof CancelledError) throw err;
-      ctx.warn(`Verification retrieval ${err instanceof BudgetExceededError ? "skipped (budget)" : "failed"} for ${url}: ${(err as Error).message}`);
-      for (const s of t.statements) if (s.finding) s.finding.verification.detail += " Independent retrieval failed.";
+      ctx.warn(`Verification retrieval ${err instanceof BudgetExceededError ? "skipped (budget)" : "failed"} for ${url}: ${redactDiagnostic((err as Error).message)}`);
+      for (const s of t.statements) record(s.finding, { url, status: "failed", support: 0, evidenceId: null, cached: false });
     }
   }
+  for (const [f, list] of outcomes) {
+    const agg = aggregateRetrieval(list);
+    for (const id of agg.evidenceIds) if (!f.evidenceIds.includes(id)) f.evidenceIds.push(id);
+    if (agg.status === null) {
+      f.verification.detail += ` ${agg.detail}`;
+      continue;
+    }
+    f.verification = { status: agg.status, method: "Independent retrieval + lexical check", detail: agg.detail };
+    if (agg.status === "unsupported") f.classification = "assumption";
+  }
+  if (cacheChecks) summary.notes.push(`${cacheChecks} provider-cited source(s) were checked against pages already retrieved in this run (no new request).`);
 
   for (const f of run.findings) {
     const s = f.verification.status;
@@ -196,15 +301,14 @@ export async function verify(ctx: RunContext, stats: InvestigationStats): Promis
     else summary.findingsUnsupported++;
   }
 
-  // Matrix contradiction: user says implemented, page explicitly says not supported.
   for (const cap of run.profile?.capabilities.filter((c) => c.origin === "user") ?? []) {
     const dim = run.dimensions.find((d) => termSupport(d.name, cap.name) >= 0.5);
     const cell = dim && run.matrix.find((m) => m.entityId === "product" && m.dimensionId === dim.id);
-    if (cell?.status === "absent") {
+    if (cell?.status === "absent" || cell?.status === "disputed") {
       summary.contradictions++;
-      summary.notes.push(`Contradiction: the user lists "${cap.name}", but retrieved product documentation states it is not supported (${cell.evidenceIds.join(", ")}).`);
+      summary.notes.push(`Contradiction: you list "${cap.name}", but retrieved product documentation ${cell.status === "absent" ? "states it is not supported" : "both describes and denies it"} (${cell.evidenceIds.join(", ")}).`);
     } else if (cell?.status === "unknown") {
-      cell.note = `User states "${cap.name}"; not observed in retrieved sources.`;
+      cell.note = `You state "${cap.name}"; not observed in retrieved sources.`;
     }
   }
 

@@ -9,6 +9,16 @@ if (existsSync(".env")) {
   }
 }
 
+/**
+ * The MVP has no authentication, so it may only listen on a loopback interface (OMEGA-07). Returns an error message for any other
+ * host. There is deliberately no override: exposing Parallax needs authentication and per-user budgets, which are out of scope.
+ */
+export function loopbackBindError(host: string): string | null {
+  const h = host.trim().toLowerCase().replace(/^\[|\]$/g, "");
+  if (h === "localhost" || h === "::1" || /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(h)) return null;
+  return `Refusing to start: HOST=${JSON.stringify(host)} is not a loopback address. Parallax has no authentication and spends paid credits, so it only binds to 127.0.0.1, ::1 or localhost.`;
+}
+
 const int = (v: string | undefined, fallback: number, min: number, max: number) => {
   const n = Number.parseInt(v ?? "", 10);
   return Number.isFinite(n) ? Math.min(max, Math.max(min, n)) : fallback;

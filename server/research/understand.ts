@@ -1,7 +1,9 @@
-import type { ProductInput, ProductProfile, Statement } from "../../shared/schemas.js";
+import { egressOf, type ProductInput, type ProductProfile, type Statement } from "../../shared/schemas.js";
 import { CREDIT_COST, type ScrapeResult } from "../olostep/client.js";
 import type { RunContext } from "./context.js";
 import { BudgetExceededError, CancelledError } from "./gateway.js";
+import { pageRecord, publisherOf, redactDiagnostic, retrievalProblem, roleLimitation } from "./provenance.js";
+import { pageText } from "./semantics.js";
 import { cleanText, githubReadmeUrl, leadParagraphs } from "./text.js";
 
 const user = (text: string): Statement[] => (text.trim() ? [{ text: cleanText(text, 2_000), origin: "user", evidenceIds: [] }] : []);
@@ -55,7 +57,8 @@ export async function understand(ctx: RunContext): Promise<void> {
     ctx.registry.add({
       url: null, title: "User-provided context", sourceType: "user_input", provider: "user", retrievedAt: null,
       passage: input.context.slice(0, 700), subject: input.name, subjectKind: "product", retrievalStatus: "user_supplied",
-      grounding: "user_supplied", classification: "user_provided", limitations: ["Supplied by the user; not independently verified."],
+      grounding: "user_supplied", classification: "user_provided", sourceRole: "user_input", publisher: null,
+      limitations: [roleLimitation("user_input"), egressOf(input).sharePastedContext ? "You allowed this excerpt to be included in the Olostep synthesis request." : "Kept local: excluded from Olostep requests (sharing pasted documentation is off)."],
     });
   }
 
@@ -76,27 +79,34 @@ export async function understand(ctx: RunContext): Promise<void> {
       try {
         ctx.progress("understand", `Retrieving ${t.label}…`);
         const page = await scrapePage(ctx, t.url, `Understand: ${t.label}`);
-        if (!page.markdown.trim() || (page.statusCode && page.statusCode >= 400)) {
-          profile.sourcesInspected.push({ url: t.url, status: "failed", note: `Empty or error page (status ${page.statusCode ?? "unknown"})` });
-          ctx.warn(`The ${t.label} returned no usable content.`);
+        const problem = retrievalProblem(page);
+        if (problem) {
+          profile.sourcesInspected.push({ url: t.url, status: "failed", note: `Unusable retrieval: ${problem}` });
+          ctx.warn(`The ${t.label} returned no usable content (${problem}).`);
           return;
         }
-        ctx.pages.set(t.url, page.markdown);
+        const text = pageText(page.markdown);
+        const record = pageRecord(t.url, page, text);
+        if (!ctx.pages.has(t.url)) ctx.pages.set(t.url, record);
         const lead = leadParagraphs(page.markdown);
         profile.sourcesInspected.push({ url: t.url, status: "retrieved", note: `${t.label}; ${page.markdown.length.toLocaleString()} characters of page text` });
         if (lead) {
           const id = ctx.registry.add({
             url: t.url, title: page.title ?? `${input.name} — ${t.label}`, sourceType: t.kind, provider: "olostep.scrape",
-            retrievedAt: new Date().toISOString(), passage: lead, subject: input.name, subjectKind: "product",
+            retrievedAt: record.retrievedAt, passage: lead, subject: input.name, subjectKind: "product",
             retrievalStatus: "retrieved", grounding: "verbatim", classification: t.kind === "repository" ? "observed" : "vendor_claim",
-            limitations: [t.kind === "repository" ? "Self-published documentation; describes intended behavior, not audited code." : "Product's own marketing page."],
+            sourceRole: t.kind === "repository" ? "self_documentation" : "vendor_marketing", publisher: publisherOf(t.url), requestedUrl: t.url,
+            providerReportedUrl: record.providerReportedUrl, providerResponseId: record.responseId, contentHash: text.hash, contentLength: text.text.length,
+            quoteMatch: "normalized", quoteLocation: null, context: null, extractorText: null, publishedAt: null, lastUpdatedAt: null, relation: null,
+            limitations: [roleLimitation(t.kind === "repository" ? "self_documentation" : "vendor_marketing"), "Opening paragraphs of the page joined together with formatting removed; not a single continuous quotation."],
           });
           profile.purpose.push({ text: cleanText(lead, 500), origin: "observed", evidenceIds: [id] });
         }
       } catch (err) {
         if (err instanceof CancelledError) throw err;
-        profile.sourcesInspected.push({ url: t.url, status: err instanceof BudgetExceededError ? "skipped" : "failed", note: (err as Error).message.slice(0, 200) });
-        ctx.warn(`Could not retrieve the ${t.label}: ${(err as Error).message}`);
+        const msg = redactDiagnostic((err as Error).message);
+        profile.sourcesInspected.push({ url: t.url, status: err instanceof BudgetExceededError ? "skipped" : "failed", note: msg });
+        ctx.warn(`Could not retrieve the ${t.label}: ${msg}`);
       }
     }),
   );

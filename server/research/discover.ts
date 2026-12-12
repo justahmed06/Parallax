@@ -2,7 +2,8 @@ import { normalizePublicUrl, type Competitor, type Dimension } from "../../share
 import { CREDIT_COST, type AnswerResult, type SearchResult } from "../olostep/client.js";
 import type { RunContext } from "./context.js";
 import { BudgetExceededError, CancelledError } from "./gateway.js";
-import { cleanText, entityKey, normalizeName, siteKey } from "./text.js";
+import { identityKey, isComparisonPage, isReviewSource, publisherOf, roleLimitation } from "./provenance.js";
+import { cleanText, hostOf, normalizeName, siteKey } from "./text.js";
 
 const NOT_FOUND = /^\s*(not[_ ]found|n\/a|unknown|none)?\s*$/i;
 
@@ -46,17 +47,32 @@ export function discoveryTask(ctx: RunContext): string {
     .join("\n");
 }
 
-const KINDS = ["direct", "indirect", "open_source", "alternative_approach"] as const;
+const KINDS = ["direct", "open_source", "indirect", "alternative_approach", "general_purpose"] as const;
 function kindOf(v: string): Competitor["kind"] {
   const k = v.toLowerCase().replace(/[\s-]+/g, "_");
   return (KINDS.find((x) => k.includes(x)) ?? (k.includes("open") ? "open_source" : "indirect")) as Competitor["kind"];
+}
+
+/** Broad automation / office tools that can do the job but are not products in the category. */
+const GENERAL_PURPOSE = /\b(power automate|zapier|make\.com|integromat|ifttt|n8n|gmail|google sheets|google forms|excel|microsoft word|mail merge|outlook|apps script|airtable|notion)\b/i;
+const GENERAL_HOSTS = /(^|\.)(zapier\.com|make\.com|ifttt\.com|n8n\.io|powerautomate\.microsoft\.com|support\.google\.com|support\.microsoft\.com)$/i;
+
+/** Role classification (OMEGA-11): the provider's label is a hint, corrected by URL and name evidence. */
+export function classifyCandidate(name: string, url: string, providerKind: string): Competitor["kind"] {
+  const host = hostOf(url) ?? "";
+  if (GENERAL_HOSTS.test(host) || GENERAL_PURPOSE.test(name)) return "general_purpose";
+  const articleLike = isComparisonPage(url) || /\/(news|answer|help|support|docs?|tutorials?)\b|^https?:\/\/(support|help|community)\./i.test(url);
+  let kind = kindOf(providerKind);
+  if (articleLike && kind === "direct") kind = "alternative_approach";
+  if (host === "github.com" && (kind === "direct" || kind === "indirect")) kind = "open_source";
+  return kind;
 }
 
 /** Stage B — Discover: autonomous ecosystem discovery via Olostep Answers, corroborated by Olostep Search. */
 export async function discover(ctx: RunContext): Promise<void> {
   const { run, registry } = ctx;
   const input = run.input;
-  const ownKeys = new Set([input.websiteUrl, input.repoUrl].filter((u): u is string => !!u).map((u) => entityKey(u)));
+  const ownKeys = new Set([input.websiteUrl, input.repoUrl].filter((u): u is string => !!u).map((u) => identityKey(u)));
 
   // 1) Landscape synthesis (Answers)
   let answer: AnswerResult | null = null;
@@ -81,6 +97,7 @@ export async function discover(ctx: RunContext): Promise<void> {
   const category = str(data.category, 120);
   if (run.profile && category) run.profile.category = category;
   const now = new Date().toISOString();
+  const answerId = answer?.id || null;
   const sourceNote = providerSources.length
     ? `Provider-cited sources (not inspected by Parallax): ${providerSources.slice(0, 6).join(", ")}`
     : "Provider returned no source URLs.";
@@ -89,7 +106,7 @@ export async function discover(ctx: RunContext): Promise<void> {
   const competitors: Competitor[] = [];
   const seen = new Set<string>();
   const addCompetitor = (c: Omit<Competitor, "id">): Competitor | null => {
-    const key = c.url ? entityKey(c.url) : null;
+    const key = c.url ? identityKey(c.url) : null;
     const nameKey = normalizeName(c.name);
     if (!nameKey || seen.has(nameKey) || (key && (seen.has(key) || ownKeys.has(key)))) return null;
     if (nameKey === normalizeName(input.name)) return null;
@@ -109,7 +126,8 @@ export async function discover(ctx: RunContext): Promise<void> {
     const id = registry.add({
       url: null, title: "User-named competitor", sourceType: "user_input", provider: "user", retrievedAt: null,
       passage: `The user named "${known}" as a competitor.`, subject: known, subjectKind: "competitor",
-      retrievalStatus: "user_supplied", grounding: "user_supplied", classification: "user_provided", limitations: ["User statement."],
+      retrievalStatus: "user_supplied", grounding: "user_supplied", classification: "user_provided", sourceRole: "user_input", publisher: null,
+      limitations: [roleLimitation("user_input")],
     });
     addCompetitor({
       name: cleanText(asUrl ? (siteKey(asUrl) ?? known) : known, 100), url, kind: "direct",
@@ -123,16 +141,14 @@ export async function discover(ctx: RunContext): Promise<void> {
     const url = normalizePublicUrl(str(d.website, 300));
     const why = str(d.why_relevant, 400);
     if (!name || !url || !why) continue;
-    // Articles are not product homepages: keep them only as alternative approaches.
-    const articleLike = /\/(blog|news|articles?|answer|help|support|docs?|guides?|tutorials?)\b|^https?:\/\/(support|help|community)\./i.test(url);
-    if (articleLike && kindOf(str(d.kind, 60)) === "direct") d.kind = "alternative_approach";
+    const kind = classifyCandidate(name, url, str(d.kind, 60));
     const id = registry.add({
       url: null, title: "Olostep Answers — landscape synthesis", sourceType: "provider_answer", provider: "olostep.answers",
-      retrievedAt: now, passage: `${name} (${url}): ${why}`, subject: name, subjectKind: "competitor",
-      retrievalStatus: "provider_attributed", grounding: "provider_attributed", classification: "inference",
-      limitations: ["AI-synthesized relevance judgement.", sourceNote],
+      retrievedAt: null, citedAt: now, providerResponseId: answerId, passage: `${name} (${url}): ${why}`, subject: name, subjectKind: "competitor",
+      retrievalStatus: "provider_attributed", grounding: "provider_attributed", classification: "inference", sourceRole: "provider_synthesis", publisher: null,
+      limitations: [roleLimitation("provider_synthesis"), sourceNote],
     });
-    addCompetitor({ name, url, kind: kindOf(str(d.kind, 60)), relevance: why, corroboration: "answer_only", evidenceIds: [id], investigation: "not_selected", note: null });
+    addCompetitor({ name, url, kind, relevance: why, corroboration: "answer_only", evidenceIds: [id], investigation: "not_selected", note: null, provisional: true });
   }
 
   // Pain points (public opinion, provider-attributed until independently retrieved)
@@ -141,13 +157,18 @@ export async function discover(ctx: RunContext): Promise<void> {
     if (!pain) continue;
     const url = normalizePublicUrl(str(p.source_url, 400));
     const cited = !!url && providerSources.includes(url);
+    const review = isReviewSource(url);
+    const vendor = !!url && competitors.some((c) => c.url && publisherOf(c.url) === publisherOf(url));
     registry.add({
-      url, title: "Reported user pain point (via Olostep Answers)", sourceType: "provider_answer", provider: "olostep.answers",
-      retrievedAt: now, passage: pain, subject: category || "Category", subjectKind: "market",
+      url, title: review ? "Reported user pain point (via Olostep Answers)" : "Reported problem (via Olostep Answers)", sourceType: "provider_answer", provider: "olostep.answers",
+      retrievedAt: null, citedAt: now, providerResponseId: answerId, passage: pain, subject: category || "Category", subjectKind: "market",
       retrievalStatus: "provider_attributed", grounding: url ? "provider_attributed" : "ungrounded",
-      classification: url ? "public_opinion" : "assumption",
+      // Only genuine review or community venues may carry the public-opinion label; vendor content is vendor material.
+      classification: !url ? "assumption" : review ? "public_opinion" : vendor ? "vendor_claim" : "inference",
+      sourceRole: "provider_citation", publisher: publisherOf(url),
       limitations: [
         cited ? "Source URL was returned by the provider but not yet inspected by Parallax." : url ? "URL was not among the provider's returned sources." : "No source URL supplied.",
+        ...(url && !review ? [vendor ? "The cited page belongs to a competitor: vendor material, not public opinion." : "The cited page is not a recognised review or community venue, so it is not labelled public opinion."] : []),
       ],
     });
   }
@@ -188,29 +209,39 @@ export async function discover(ctx: RunContext): Promise<void> {
   }
 
   let marketListings = 0;
+  const searchedAt = new Date().toISOString();
   for (const link of search?.links ?? []) {
     const url = normalizePublicUrl(link.url);
     if (!url) continue;
-    const key = siteKey(url);
+    const pub = publisherOf(url);
     const hay = normalizeName(`${link.title} ${link.description}`);
-    const match = competitors.find((c) => (c.url && siteKey(c.url) === key) || (normalizeName(c.name).length >= 4 && hay.includes(normalizeName(c.name))));
+    const own = competitors.find((c) => c.url && publisherOf(c.url) === pub && identityKey(c.url) !== null && !isComparisonPage(url));
+    const named = competitors.filter((c) => normalizeName(c.name).length >= 4 && hay.includes(normalizeName(c.name)));
+    // A vendor's page about rivals is not evidence about the rivals, nor about the vendor's own capabilities.
+    const publisherIsCompetitor = competitors.some((c) => c.url && publisherOf(c.url) === pub);
+    const match = own ?? (!publisherIsCompetitor && named.length === 1 ? named[0] : undefined);
     if (!match && marketListings >= 4) continue;
+    const comparison = publisherIsCompetitor && !own;
     const id = registry.add({
-      url, title: link.title || url, sourceType: "search_result", provider: "olostep.search", retrievedAt: now,
+      url, title: link.title || url, sourceType: "search_result", provider: "olostep.search", retrievedAt: searchedAt, providerResponseId: search?.id || null,
       passage: link.description || link.title, subject: match?.name ?? (category || "Market"), subjectKind: match ? "competitor" : "market",
-      retrievalStatus: "retrieved", grounding: "listing", classification: "observed",
-      limitations: ["Search listing title/snippet only; the full page was not inspected."],
+      retrievalStatus: "retrieved", grounding: "listing", classification: comparison ? "vendor_claim" : "observed",
+      sourceRole: comparison ? "vendor_about_other" : "search_listing", publisher: pub, requestedUrl: null,
+      limitations: [roleLimitation("search_listing"), ...(comparison ? [roleLimitation("vendor_about_other")] : []), ...(match && !own ? ["Matched by name in a third-party listing; identity is approximate."] : [])],
     });
     if (match) {
       if (!match.evidenceIds.includes(id)) match.evidenceIds.push(id);
-      if (match.corroboration === "answer_only") match.corroboration = "search_and_answer";
+      if (match.corroboration === "answer_only") {
+        match.corroboration = "search_and_answer";
+        match.provisional = false;
+      }
     } else marketListings++;
   }
 
   // Selection: bounded, prioritizing corroborated and user-named entities with investigable URLs.
   const rank = (c: Competitor) =>
     (c.corroboration === "user_supplied" ? 0 : c.corroboration === "search_and_answer" ? 1 : 2) * 10 + KINDS.indexOf(c.kind);
-  const selectable = competitors.filter((c) => c.url).sort((a, b) => rank(a) - rank(b));
+  const selectable = competitors.filter((c) => c.url && c.kind !== "general_purpose").sort((a, b) => rank(a) - rank(b));
   const chosen = new Set(selectable.slice(0, run.budget.maxCompetitors).map((c) => c.id));
   for (const c of competitors) if (chosen.has(c.id)) c.investigation = "investigated";
   run.competitors = competitors;

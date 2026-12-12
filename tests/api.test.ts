@@ -81,14 +81,19 @@ describe("human review and execution packs", () => {
     const bad = await request(a).post(`/api/runs/${run.id}/recommendations/${rec.id}/review`).set(H).send({ status: "shipped" });
     expect(bad.status).toBe(400);
 
-    const ok = await request(a).post(`/api/runs/${run.id}/recommendations/${rec.id}/review`).set(H).send({ status: "approved", note: "Go <b>ahead</b>" });
+    // Approval without the reviewed scope hash is refused (OMEGA-05).
+    expect((await request(a).post(`/api/runs/${run.id}/recommendations/${rec.id}/review`).set(H).send({ status: "approved" })).status).toBe(400);
+    const hash = (run as Run & { compat: { scopes: Record<string, { hash: string }> } }).compat.scopes[rec.id]!.hash;
+    const ok = await request(a).post(`/api/runs/${run.id}/recommendations/${rec.id}/review`).set(H).send({ status: "approved", note: "Go <b>ahead</b>", scopeHash: hash });
     expect(ok.body.review.status).toBe("approved");
+    expect(ok.body.approval.scopeHash).toBe(hash);
     expect(ok.body.review.note).toBe("Go ahead");
 
     const json = await request(a).get(`/api/runs/${run.id}/packs/${rec.id}?format=json`).set(H);
     expect(json.status).toBe(200);
     const pack = JSON.parse(json.text);
-    expect(pack.schema).toBe("parallax.execution-pack/v1");
+    expect(pack.schema).toBe("parallax.execution-pack/v2");
+    expect(pack.humanApproval.scopeHash).toBe(hash);
     expect(pack.humanApproval.status).toBe("approved");
     for (const k of ["objective", "productContext", "problemStatement", "evidence", "decision", "implementationDirection", "inScope", "nonGoals", "constraints", "risks", "dependencies", "acceptanceCriteria", "verificationPlan", "reevaluationCriteria", "unresolvedAssumptions", "humanApproval"]) {
       expect(pack).toHaveProperty(k);

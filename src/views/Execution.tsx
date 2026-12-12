@@ -15,7 +15,7 @@ export function Execution({ run, go }: { run: Run; go: (tab: string) => void }) 
   useEffect(() => {
     if (!active) return;
     let live = true;
-    api.packText(run.id, active.id).then((t) => { if (live) { setText(t); setError(null); } }, (e: Error) => { if (live) setError(e.message); });
+    api.packText(run.id, active.id).then((t) => { if (live) { setText(t.text); setError(null); } }, (e: Error) => { if (live) setError(e.message); });
     return () => { live = false; };
   }, [run.id, active, approvedKey]);
 
