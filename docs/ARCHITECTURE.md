@@ -35,7 +35,7 @@ tests/                      Vitest suites; tests/fixtures.ts holds SYNTHETIC moc
 | A. Understand | `POST /v1/scrapes` on the product website and on the GitHub README (`raw.githubusercontent.com/<o>/<r>/HEAD/README.md`) | 1 + 1 | Observed purpose statements (lead paragraphs), with sources recorded |
 | B. Discover | `POST /v1/answers` with a `json_format` asking for category, competitors (with URLs), 5–7 capability dimensions and public pain points | 20 | Candidate competitors and dimensions (provider-attributed) |
 | B. Discover | `POST /v1/searches` (`"<category> alternatives"`, limit 10) | 15 | Independent listings that corroborate competitors (`search_and_answer`) |
-| C. Investigate | `POST /v1/scrapes` with `llm_extract.schema` (one sub-object per dimension: `status` + verbatim `evidence_quote`) for the product and up to N competitors (default 3) | ~11 each | Matrix cells, grounded against the same response's `markdown_content` |
+| C. Investigate | `POST /v1/scrapes` with `llm_extract.schema` (per dimension: `<key>_supporting_quotes[]` and `<key>_non_support_quotes[]`, verbatim sentences only) for the product and up to N competitors (default 3) | ~11 each (10 actual) | Matrix cells. Status is derived by Parallax from quotes grounded against the same response's `markdown_content` |
 | D. Evaluate | `POST /v1/answers` given the profile, matrix digest and evidence register (IDs + untrusted excerpts) | 20 | Findings and candidate recommendations citing evidence IDs |
 | E. Verify | `POST /v1/scrapes` on up to 3 provider-cited sources | 1 each | Independent passages that support or refute provider-attributed claims |
 
@@ -44,17 +44,20 @@ discovered, retrieved or synthesized: the server answers `503 missing_credential
 
 ### Evidence integrity rules (the core of the design)
 
-1. **Grounding.** A matrix cell is non-`unknown` only if the extractor's quote is found in the retrieved page text, either verbatim after
-   normalization or with at least 85% of its distinctive terms inside a local window (`groundQuote`). Fabricated quotes are counted and
-   downgraded.
+1. **Grounding.** The extractor only *locates* sentences; it never assigns a status. A matrix cell is non-`unknown` only if at least one
+   extracted quote is found in the retrieved page text, either verbatim after normalization or with at least 85% of its distinctive terms
+   inside a local window (`groundQuote`). Quotes that can't be found are counted and ignored. A grounded supporting quote plus a grounded
+   limiting quote gives `partial`. (Live testing showed `llm_extract` does not reliably fill nested status objects, while flat quote arrays
+   work well.) The pairing of a quote with a capability is the extractor's, and evidence records say so.
 2. **Unknown ≠ absent.** `absent` requires a grounded quote that explicitly states non-support. "Not mentioned" is always `unknown`.
 3. **Source honesty.** Vendor marketing pages yield `claimed`. Repository documentation yields `confirmed`, with the caveat that it is
    self-published and untested. Search snippets are `listing`. Answers-cited URLs are `provider_attributed` until Parallax retrieves them itself.
 4. **Reference integrity.** Evidence IDs that don't exist are removed from every finding, recommendation and cell.
 5. **Verification.** Each finding is checked for lexical support against its grounded citations (≥35% of key terms is `supported`, lower is
-   `partially_supported`), for contradictions with the grounded matrix, and for absence claims against `unknown` cells. Up to 3
-   provider-attributed sources are scraped again, and a claim is `supported` only if a passage shares ≥50% of its key terms. Otherwise it is
-   downgraded to `unsupported` / `assumption`.
+   `partially_supported`). Explicit absence assertions (not hedged "not established" statements) are checked against the matrix: a
+   `confirmed`/`claimed` cell makes the finding `contradicted`, and an `unknown` cell makes it `unsupported`. Provider-attributed sources are
+   checked against pages already retrieved (free), or scraped again (at most 3). The best 1–3 sentence window must share ≥50% of key terms
+   for `supported`, or ≥30% for `partially_supported`. Otherwise the finding is `unsupported` / `assumption`.
 6. **Decision downgrade.** A synthesis recommendation with no grounded evidence becomes `INVESTIGATE`. Confidence comes from grounding counts
    and never from model self-assessment.
 
