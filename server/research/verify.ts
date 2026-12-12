@@ -6,7 +6,10 @@ import { cleanText, normalizeForMatch, normalizeName, termSupport } from "./text
 import { scrapePage } from "./understand.js";
 
 const GROUNDED = new Set<Evidence["grounding"]>(["verbatim", "near_verbatim", "listing", "user_supplied"]);
-const NEGATION = /\b(lacks?|lacking|no|not|missing|absent|doesn'?t|does not|cannot|can'?t|without|unable)\b/i;
+/** Statements that assert a capability is missing (not merely unestablished). */
+export const ABSENCE_ASSERTION = /\b(lacks?|lacking|missing|absent|has no|have no|offers no|provides no|no support for|without (?:any |a |an )?\w+|does(?: not|n'?t) (?:support|offer|provide|include|allow|have)|cannot|can'?t|unable to)\b/i;
+/** Hedged statements about missing evidence must not be read as absence claims. */
+export const HEDGED = /\b(not (?:yet )?(?:established|confirmed|verified|documented|clear)|does(?: not|n'?t) (?:establish|confirm|show|state|mean)|unclear|unknown|no evidence|not mentioned|whether)\b/i;
 export const SUPPORT_THRESHOLD = 0.35;
 export const RETRIEVAL_THRESHOLD = 0.5;
 const MAX_INDEPENDENT_RETRIEVALS = 3;
@@ -39,7 +42,7 @@ export function assessFinding(finding: Finding, ctx: Pick<RunContext, "run" | "r
 
   // Unknown ≠ absent; and contradictions with the grounded matrix.
   const { run } = ctx;
-  if (NEGATION.test(finding.statement)) {
+  if (finding.kind !== "unknown" && ABSENCE_ASSERTION.test(finding.statement) && !HEDGED.test(finding.statement)) {
     const entities = [{ id: "product", name: run.input.name }, ...run.competitors.map((c) => ({ id: c.id, name: c.name }))];
     const norm = normalizeForMatch(finding.statement);
     const entity = entities.find((e) => normalizeName(e.name).length >= 3 && norm.includes(e.name.toLowerCase()));
@@ -134,12 +137,20 @@ export async function verify(ctx: RunContext, stats: InvestigationStats): Promis
 
   let retrieved = 0;
   for (const [url, t] of targets) {
-    if (retrieved >= MAX_INDEPENDENT_RETRIEVALS || !ctx.gateway.canAfford(1)) break;
-    retrieved++;
+    const cached = ctx.pages.get(url);
+    if (!cached && (retrieved >= MAX_INDEPENDENT_RETRIEVALS || !ctx.gateway.canAfford(1))) continue;
     try {
-      ctx.progress("verify", `Independently retrieving a cited source: ${url}`);
-      const page = await scrapePage(ctx, url, "Verify: retrieve provider-cited source");
-      if (!page.markdown.trim()) throw new Error("No readable text");
+      let page: { markdown: string; title: string | null };
+      if (cached) {
+        ctx.progress("verify", `Checking a provider-cited source against the page already retrieved: ${url}`);
+        page = { markdown: cached, title: null };
+      } else {
+        retrieved++;
+        ctx.progress("verify", `Independently retrieving a cited source: ${url}`);
+        page = await scrapePage(ctx, url, "Verify: retrieve provider-cited source");
+        if (!page.markdown.trim()) throw new Error("No readable text");
+        ctx.pages.set(url, page.markdown);
+      }
       summary.sourcesIndependentlyRetrieved++;
       for (const s of t.statements) {
         const best = bestPassage(s.text, page.markdown);

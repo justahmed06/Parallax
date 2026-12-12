@@ -37,7 +37,7 @@ export function discoveryTask(ctx: RunContext): string {
     input.knownCompetitors.length ? `Competitors the user already knows: ${input.knownCompetitors.join(", ").slice(0, 300)}` : "",
     "Return:",
     "category — a concise name for the product category.",
-    "competitors — up to 6 real, currently available products or open-source projects that this audience would realistically use instead. Mix direct competitors, indirect alternatives and open-source projects. Give each one's official website or repository URL and one sentence on why it competes. Exclude the product itself and products that merely share keywords.",
+    "competitors — 4 to 6 real, currently available products that this audience would realistically use instead: at least 3 dedicated products (commercial or open-source) that directly compete, plus at most 2 indirect alternatives or alternative approaches. For each, give the product's official homepage or source-repository URL (not a blog post, review, tutorial or help article) and one sentence on why it competes. Exclude the product itself and products that merely share keywords.",
     "capability_dimensions — the 5 to 7 capabilities that matter most when users compare products in this category, each with a one-sentence description.",
     "customer_pain_points — up to 4 problems users publicly report with tools in this category, each with the URL of the page where it is reported.",
     "Use NOT_FOUND for anything you cannot support with a source.",
@@ -123,6 +123,9 @@ export async function discover(ctx: RunContext): Promise<void> {
     const url = normalizePublicUrl(str(d.website, 300));
     const why = str(d.why_relevant, 400);
     if (!name || !url || !why) continue;
+    // Articles are not product homepages: keep them only as alternative approaches.
+    const articleLike = /\/(blog|news|articles?|answer|help|support|docs?|guides?|tutorials?)\b|^https?:\/\/(support|help|community)\./i.test(url);
+    if (articleLike && kindOf(str(d.kind, 60)) === "direct") d.kind = "alternative_approach";
     const id = registry.add({
       url: null, title: "Olostep Answers — landscape synthesis", sourceType: "provider_answer", provider: "olostep.answers",
       retrievedAt: now, passage: `${name} (${url}): ${why}`, subject: name, subjectKind: "competitor",

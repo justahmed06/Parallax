@@ -168,7 +168,11 @@ export async function investigate(ctx: RunContext): Promise<InvestigationStats> 
               registry.add({
                 url: t.url, title, sourceType: t.sourceType, provider: "olostep.llm_extract", retrievedAt: now,
                 passage: quote, subject: t.name, subjectKind: t.subjectKind, retrievalStatus: "retrieved", grounding, classification,
-                limitations: [limitation, `Relevant to: ${d.name}.`, grounding === "near_verbatim" ? "Quote matched approximately (≥85% of terms)." : "Quote located verbatim in page text."],
+                limitations: [
+                  limitation,
+                  `Associated with "${d.name}" by the extractor; Parallax verified the quote exists in the page, not that it fully demonstrates the capability.`,
+                  grounding === "near_verbatim" ? "Quote matched approximately (≥85% of terms)." : "Quote located verbatim in page text.",
+                ],
               }),
           });
           stats.quotesChecked += draft.quotesChecked;

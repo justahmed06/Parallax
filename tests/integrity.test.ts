@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { computeScore, confidenceFrom, priorityOf } from "../server/decisions/scoring.js";
 import { EvidenceRegistry } from "../server/research/evidence.js";
+import { ABSENCE_ASSERTION, HEDGED, bestPassage } from "../server/research/verify.js";
 import { capabilityKey, cellFromQuotes, extractionSchema } from "../server/research/investigate.js";
 
 const page = "Our app supports SSO via SAML for enterprise teams. It does not support offline mode.";
@@ -74,5 +75,27 @@ describe("decision scoring", () => {
     expect(confidenceFrom(0, 2, false)).toBe("low");
     expect(confidenceFrom(0, 0, false)).toBe("assumption");
     expect(confidenceFrom(3, 0, true)).toBe("assumption");
+  });
+});
+
+
+describe("absence-claim detection", () => {
+  const asserts = (s: string) => ABSENCE_ASSERTION.test(s) && !HEDGED.test(s);
+  it.each(["CertoMatic lacks email delivery.", "The product has no visual template editor.", "It does not support bulk sending.", "Users cannot export to PNG."])(
+    "treats '%s' as an absence assertion", (s) => expect(asserts(s)).toBe(true),
+  );
+  it.each([
+    "The evidence does not establish whether it supports personalized email composition.",
+    "Capacity is not documented; unknown here does not mean absent.",
+    "Mail merge limits are stated, but this does not establish the product's comparative sending limit.",
+  ])("does not treat hedged statement '%s' as an absence assertion", (s) => expect(asserts(s)).toBe(false));
+});
+
+describe("independent-retrieval passage matching", () => {
+  it("finds support spread across adjacent sentences", () => {
+    const page = "Intro text that is irrelevant here. Upload a spreadsheet of recipients. Each certificate is emailed as a PDF attachment. Unrelated footer content follows.";
+    const r = bestPassage("Recipients from a spreadsheet each get their certificate emailed as a PDF attachment", page);
+    expect(r.support).toBeGreaterThanOrEqual(0.5);
+    expect(r.passage).toContain("spreadsheet");
   });
 });

@@ -77,7 +77,7 @@ export function matrixRecommendations(ctx: RunContext): Draft[] {
         ...common,
         title: `Investigate: ${d.name}`,
         category: "INVESTIGATE",
-        problem: `${names} state support for "${d.name}", but no retrieved ${run.input.name} source mentions it${stated ? ` (the user lists "${stated.name}")` : ""}. Missing evidence is not proof of absence.`,
+        problem: `${names} ${withIt.length === 1 ? "states" : "state"} support for "${d.name}", but no retrieved ${run.input.name} source mentions it${stated ? ` (the user lists "${stated.name}")` : ""}. Missing evidence is not proof of absence.`,
         evidenceIds: compEvidence,
         rationale: "Before building or marketing anything, establish whether the capability exists and whether its absence from public material is a documentation gap or a product gap.",
         expectedValue: "Resolves an unknown cheaply; may reveal a documentation gap rather than a feature gap.",
@@ -147,8 +147,13 @@ export function synthesisRecommendations(ctx: RunContext, recs: SynthesisRec[]):
   return { drafts, downgraded };
 }
 
-function similar(a: Draft, b: Draft): boolean {
+function similar(a: Draft, b: Draft, dims: Dimension[]): boolean {
   if (a.dimensionId && a.dimensionId === b.dimensionId) return true;
+  // A matrix-rule draft duplicates a synthesis draft that discusses the same dimension.
+  for (const [x, y] of [[a, b], [b, a]] as const) {
+    const dim = x.dimensionId && !y.dimensionId ? dims.find((d) => d.id === x.dimensionId) : undefined;
+    if (dim && x.category === y.category && termSupport(dim.name, `${y.title} ${y.problem}`) >= 0.75) return true;
+  }
   return termSupport(a.title, b.title) >= 0.6;
 }
 
@@ -159,7 +164,7 @@ export function decide(ctx: RunContext): void {
   const merged: Draft[] = [];
   // Synthesis first (richer context), then matrix rules that are not duplicates.
   for (const d of [...synth.drafts, ...matrixRecommendations(ctx)]) {
-    if (!merged.some((m) => similar(m, d))) merged.push(d);
+    if (!merged.some((m) => similar(m, d, run.dimensions))) merged.push(d);
   }
   const recs: Recommendation[] = merged.map((d) => {
     const { grounded, providerOnly } = countGrounding(ctx, d.evidenceIds);
