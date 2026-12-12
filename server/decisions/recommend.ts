@@ -1,6 +1,7 @@
 import { DecisionCategory, type Dimension, type Evidence, type Recommendation } from "../../shared/schemas.js";
 import type { RunContext, SynthesisRec } from "../research/context.js";
 import { isIndependentSource, knownOwnerKey, ownerKey, runOwners } from "../research/provenance.js";
+import { evidencePolarity } from "../research/semantics.js";
 import { contentTokens, termSupport } from "../research/text.js";
 import { roleOf } from "../research/verify.js";
 import { computeScore, confidenceFrom, priorityOf, type EvidenceProfile } from "./scoring.js";
@@ -24,8 +25,26 @@ function countGrounding(ctx: Pick<RunContext, "registry">, ids: string[]) {
 }
 
 const INDEPENDENT = new Set(["independent_coverage", "user_review"]);
-/** Verdicts that affirm at least part of a capability. A denial (negates, denies_component) never does (P1-02). */
-const AFFIRMATIVE = new Set(["supports", "limited", "conditional", "incomplete", "instruction"]);
+/** Categories that presume the product already has the capability they act on. */
+const PRESUMES_CAPABILITY = new Set<string>(["IMPROVE", "PRESERVE", "MODIFY", "REMOVE"]);
+
+/**
+ * What the product's own grounded evidence says about a capability, using the shared interpretation (evidencePolarity) that the
+ * matrix and verification also use. A passage that affirms part and denies part ("mixed") affirms the capability with a limit.
+ */
+function ownCapabilityEvidence(ctx: Pick<RunContext, "registry" | "run">, ids: string[], target: string) {
+  const names = [ctx.run.input.name, ...ctx.run.competitors.map((c) => c.name)];
+  const own = ids
+    .map((id) => ctx.registry.get(id))
+    .filter((e): e is Evidence => !!e && GROUNDED.has(e.grounding) && e.subject === ctx.run.input.name);
+  const polarities = own.map((e) => evidencePolarity(e, target, names));
+  return {
+    affirmed: polarities.some((p) => p === "affirmative" || p === "mixed"),
+    denied: polarities.includes("negative"),
+    unclear: polarities.includes("unclear"),
+    count: own.length,
+  };
+}
 
 /** Evidence strength for a set of cited IDs, including verdicts of findings and cells that rely on the same evidence. */
 export function evidenceProfile(ctx: Pick<RunContext, "registry" | "run">, ids: string[]): EvidenceProfile {
@@ -102,9 +121,9 @@ export function matrixRecommendations(ctx: RunContext): Draft[] {
     // Partial because the evidence covers only part of the capability: an evidence gap, not a known product limitation.
     const ownGap = own?.status === "partial" && own.partialBasis === "incomplete_evidence";
     // Improving an existing capability requires grounded affirmative evidence that the product has part of it (P1-02).
-    const ownVerdicts = (own?.evidenceIds ?? []).map((id) => ctx.registry.get(id)).filter((e): e is Evidence => !!e && GROUNDED.has(e.grounding)).map((e) => e.relation?.verdict);
-    const ownAffirmed = ownVerdicts.some((v) => !!v && AFFIRMATIVE.has(v));
-    const ownDeniesPart = ownVerdicts.includes("denies_component");
+    const ownEvidence = ownCapabilityEvidence(ctx, own?.evidenceIds ?? [], d.name);
+    const ownAffirmed = ownEvidence.affirmed;
+    const ownDeniesPart = ownEvidence.denied;
     const ownUnaffirmedPartial = own?.status === "partial" && !ownAffirmed;
 
     if (own && POSITIVE.has(own.status) && withIt.length <= Math.floor(investigated.length / 3)) {
@@ -204,8 +223,31 @@ export function synthesisRecommendations(ctx: RunContext, recs: SynthesisRec[]):
     const { grounded, providerOnly } = countGrounding(ctx, r.evidenceIds);
     const profile = evidenceProfile(ctx, r.evidenceIds);
     let downgradeNote: string | null = null;
+    let reason: string | null = null;
     if ((grounded === 0 || profile.contradicted) && !["INVESTIGATE", "AVOID"].includes(category)) {
-      downgradeNote = `Originally proposed as ${category}; downgraded to INVESTIGATE because ${profile.contradicted ? "a related finding is contradicted by grounded evidence" : `no grounded evidence supports it${providerOnly ? " (provider-attributed sources only)" : ""}`}. The original implementation proposal is kept for reference only and is not part of any approvable scope.`;
+      reason = profile.contradicted ? "a related finding is contradicted by grounded evidence" : `no grounded evidence supports it${providerOnly ? " (provider-attributed sources only)" : ""}`;
+    } else if (PRESUMES_CAPABILITY.has(category)) {
+      // IMPROVE / PRESERVE / MODIFY / REMOVE act on a capability the product must already have (P1-02): require grounded,
+      // affirmative evidence of it from the product's own sources, consistent with the matrix cell for that capability.
+      const name = ctx.run.input.name;
+      const subject = r.title.replace(/^(add|improve|modify|remove|preserve|strengthen|extend|enhance|keep|protect)\s*:?\s*/i, "").trim() || r.problem;
+      const dim = ctx.run.dimensions.find((d) => termSupport(d.name, r.title) >= 0.5);
+      const cell = dim ? ctx.run.matrix.find((m) => m.entityId === "product" && m.dimensionId === dim.id) : undefined;
+      const o = ownCapabilityEvidence(ctx, r.evidenceIds, subject);
+      if (cell && (cell.status === "absent" || cell.status === "disputed")) {
+        reason = `the capability matrix shows "${dim!.name}" as ${cell.status === "absent" ? "not supported" : "both described and denied"} for ${name}`;
+      } else if (o.denied && o.affirmed) {
+        reason = `${name}'s own cited sources both affirm and deny "${subject}" (contradictory evidence)`;
+      } else if (o.denied) {
+        reason = `${name}'s own cited sources state that it does not have "${subject}"; there is no existing capability to ${category.toLowerCase()}`;
+      } else if (!o.affirmed) {
+        reason = o.count
+          ? `${name}'s own cited sources do not clearly establish that it has "${subject}" (ambiguous or unrelated wording)`
+          : `no cited source from ${name} itself establishes that it has "${subject}"; a ${category} proposal presumes an existing capability`;
+      }
+    }
+    if (reason) {
+      downgradeNote = `Originally proposed as ${category}; downgraded to INVESTIGATE because ${reason}. The original implementation proposal is kept for reference only and is not part of any approvable scope.`;
       category = "INVESTIGATE";
       downgraded++;
     }

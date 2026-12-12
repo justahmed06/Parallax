@@ -68,7 +68,13 @@ discovered, retrieved or synthesized: the server answers `503 missing_credential
    established (named products such as Gmail must appear literally); a passage covering only some is `incomplete` (partial cell, basis
    `incomplete_evidence`, routed to INVESTIGATE rather than IMPROVE). A passage denying only some components is `denies_component`:
    negative evidence that affirms nothing (alone the cell stays unknown; with affirmative evidence for another component it is a stated
-   limit; with full support it is disputed). IMPROVE requires grounded affirmative evidence of the product's own capability. Usage instructions are `instruction` (partial at most); advice ("send a
+   limit; with full support it is disputed). IMPROVE requires grounded affirmative evidence of the product's own capability.
+5c. **Polarity (shared).** `semantics.ts` scopes a negative cue to its clause segment (`polarityToward`, `evidencePolarity`), so an
+   unrelated negative ("No account is required") neither denies a capability nor flips support. The same interpretation drives the
+   matrix (negate-mode denials), finding verification (a passage denying what a clause affirms — or affirming what it denies —
+   contradicts it; hedged or mixed passages support only partially; independent retrieval likewise) and recommendations
+   (synthesized IMPROVE/PRESERVE/MODIFY/REMOVE need affirmative evidence from the product's own sources and a matrix cell that is not
+   absent or disputed; otherwise they are downgraded to INVESTIGATE with the reason recorded). Usage instructions are `instruction` (partial at most); advice ("send a
    test to yourself first") is `recommendation` and is not counted. Claim classes distinguish `documented` (the product's own docs or
    repository), `vendor_claim`, `third_party_claim`, `provider_synthesis` and `observed` (only what Parallax itself verified).
 6. **Confidence** comes from an evidence profile. Publishers are counted by **owner**, not hostname (a GitHub repository, its raw files and

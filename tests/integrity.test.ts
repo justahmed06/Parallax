@@ -4,13 +4,13 @@
  */
 import { describe, expect, it } from "vitest";
 import type { Evidence, Finding, Run } from "../shared/schemas.js";
-import { evidenceProfile } from "../server/decisions/recommend.js";
+import { evidenceProfile, synthesisRecommendations } from "../server/decisions/recommend.js";
 import { computeScore, confidenceFrom, priorityOf } from "../server/decisions/scoring.js";
 import { EvidenceRegistry } from "../server/research/evidence.js";
 import { capabilityKey, cellFromQuotes, extractionSchema } from "../server/research/investigate.js";
-import { checkComponents, classifyRelation, locateQuote, pageText, statementType, statusFromVerdicts, partialBasis } from "../server/research/semantics.js";
+import { checkComponents, classifyRelation, locateQuote, pageText, polarityToward, statementType, statusFromVerdicts, partialBasis } from "../server/research/semantics.js";
 import { entityOwners, isIndependentSource, ownerOf, roleFor } from "../server/research/provenance.js";
-import { ABSENCE_ASSERTION, HEDGED, aggregateRetrieval, assessFinding, bestPassage, checkClauses } from "../server/research/verify.js";
+import { ABSENCE_ASSERTION, HEDGED, aggregateRetrieval, assessFinding, bestPassage, checkClauses, claimPolarity, polarityRelation } from "../server/research/verify.js";
 
 const page = [
   "Our app supports SSO via SAML for enterprise teams.",
@@ -673,5 +673,125 @@ describe("P1-02 compound negation is negative evidence, never affirmative suppor
     expect(statusFromVerdicts(["denies_component", "supports"], false)).toBe("disputed");
     expect(statusFromVerdicts(["denies_component", "incomplete"], false)).toBe("partial");
     expect(partialBasis(["denies_component", "incomplete"])).toBe("limited");
+  });
+});
+
+/* ---- Release blocker P1-02 (remaining): polarity-aware verification and recommendations ---- */
+describe("P1-02 polarity: verification and synthesized recommendations respect denials", () => {
+  const D1 = dim("D1", "Roster import and data mapping", "Products should accept recipient data in batches and map roster fields reliably to certificate and email content.");
+  const own = (id: string, passage: string, verdict?: NonNullable<Evidence["relation"]>["verdict"]) =>
+    ev(id, passage, verdict ? { relation: { dimensionId: "D1", verdict, reasons: [] } } : {});
+  const runOf = (items: Evidence[], matrix: Run["matrix"] = []) =>
+    ({ input: { name: "Acme", stage: "existing", constraints: "", objectives: "", description: "", audience: "" }, competitors: [{ id: "C1", name: "Rival", investigation: "investigated" }],
+      dimensions: [D1], matrix, findings: [], evidence: items, recommendations: [] }) as unknown as Run;
+  const verifyOf = (statement: string, items: Evidence[], kind: Finding["kind"] = "strength", matrix: Run["matrix"] = []) =>
+    assessFinding(finding(statement, items.map((e) => e.id), kind), { run: runOf(items, matrix), registry: new EvidenceRegistry(items) });
+  const DENIAL = "The app does not provide data mapping.";
+
+  describe("finding verification", () => {
+    it("the auditor's scenario: an affirmative finding citing the denial is contradicted, not supported", () => {
+      const r = verifyOf("Acme provides data mapping.", [own("V1", DENIAL, "denies_component")]);
+      expect(r.status).toBe("contradicted");
+      expect(r.classification).toBe("contradictory");
+    });
+    it("a denial supports a finding that states the gap (the cross-check no longer calls it missing evidence)", () => {
+      const cell = { entityId: "product", dimensionId: "D1", status: "unknown", evidenceIds: ["V1"], supportingEvidenceIds: [], limitingEvidenceIds: ["V1"], note: "" } as unknown as Run["matrix"][number];
+      expect(verifyOf("Acme does not provide data mapping.", [own("V1", DENIAL, "denies_component")], "weakness", [cell]).status).toBe("supported");
+    });
+    it("affirmative support still supports", () => {
+      expect(verifyOf("Acme maps roster data to certificate fields.", [own("V2", "Acme maps roster data to certificate fields automatically.", "supports")]).status).toBe("supported");
+    });
+    it("mixed passage: the affirmed part is supported, the denied part is contradicted", () => {
+      const mixed = own("V3", "Acme imports roster files from CSV, but it does not provide data mapping.");
+      expect(verifyOf("Acme imports roster files from CSV.", [mixed]).status).toBe("supported");
+      expect(verifyOf("Acme provides data mapping.", [mixed]).status).toBe("contradicted");
+    });
+    it("contradictory evidence: one passage affirms and another denies the same claim", () => {
+      const r = verifyOf("Acme provides data mapping.", [own("V4", "Acme provides data mapping for every template."), own("V5", DENIAL)]);
+      expect(r.status).toBe("partially_supported");
+      expect(r.classification).toBe("contradictory");
+    });
+    it("ambiguous statements do not support; conditional statements do", () => {
+      expect(verifyOf("Acme provides data mapping.", [own("V6", "It is unclear whether Acme provides data mapping.")]).status).not.toBe("supported");
+      expect(verifyOf("Acme provides data mapping.", [own("V7", "Acme provides data mapping on the Pro plan.", "conditional")]).status).toBe("supported");
+    });
+    it.each([
+      "Data mapping isn't available in Acme.",
+      "Acme lacks data mapping.",
+      "Acme has no data mapping.",
+      "Data mapping was discontinued in Acme last year.",
+      "Acme never provides data mapping.",
+      "Data mapping is unsupported in Acme.",
+    ])("negation variant '%s' contradicts an affirmative finding", (passage) => {
+      expect(verifyOf("Acme provides data mapping.", [own("V8", passage)]).status).toBe("contradicted");
+    });
+    it.each([
+      "No account is required. Acme maps roster data to certificate fields.",
+      "Acme does not require an account and maps roster data to certificate fields.",
+    ])("an unrelated negative ('%s') does not flip support", (passage) => {
+      expect(verifyOf("Acme maps roster data to certificate fields.", [own("V9", passage)]).status).toBe("supported");
+    });
+  });
+
+  describe("independent retrieval", () => {
+    const o = (url: string, status: "supported" | "partially_supported" | "unsupported" | "contradicted" | "failed", support = 0.8) => ({ url, status, support, evidenceId: status === "failed" ? null : `R-${url}`, cached: false });
+    it("a retrieved page that states the opposite contradicts the finding; with another supporting page it is only partial", () => {
+      expect(aggregateRetrieval([o("https://a.example/", "contradicted")]).status).toBe("contradicted");
+      expect(aggregateRetrieval([o("https://a.example/", "contradicted"), o("https://b.example/", "supported")]).status).toBe("partially_supported");
+      expect(aggregateRetrieval([o("https://b.example/", "supported"), o("https://a.example/", "contradicted")]).status).toBe("partially_supported"); // order-independent
+      expect(aggregateRetrieval([o("https://b.example/", "supported"), o("https://c.example/", "failed")]).status).toBe("supported");
+    });
+    it("the polarity relation used by both verification paths", () => {
+      expect(polarityRelation(claimPolarity("Acme provides data mapping."), polarityToward(DENIAL, "Acme provides data mapping.", ["Acme"]))).toBe("opposes");
+      expect(polarityRelation(claimPolarity("Acme lacks data mapping."), polarityToward(DENIAL, "Acme lacks data mapping.", ["Acme"]))).toBe("agrees");
+      expect(polarityRelation(claimPolarity("Acme provides data mapping."), polarityToward("It is unclear whether Acme provides data mapping.", "Acme provides data mapping.", ["Acme"]))).toBe("weak");
+      expect(claimPolarity("It is not yet established whether Acme lacks data mapping.")).toBe("affirmative"); // hedged, not an absence claim
+    });
+  });
+
+  describe("matrix relation (shared interpretation)", () => {
+    const negate = (passage: string) => classifyRelation({ passage, dimension: D1, subjectName: "Acme", otherEntityNames: [], claimedPolarity: "negate" }).verdict;
+    it("an unrelated negative returned as a non-support quote is not a denial of the capability", () => {
+      expect(negate("No account is required; Acme maps roster data to certificate fields.")).toBe("polarity_unclear");
+    });
+    it("the denial and the whole-capability denial keep their verdicts", () => {
+      expect(negate(DENIAL)).toBe("denies_component");
+      expect(negate("Acme does not support roster import or data mapping.")).toBe("negates");
+      expect(negate("Acme imports roster files, but it does not provide data mapping.")).toBe("denies_component");
+    });
+  });
+
+  describe("synthesized recommendations that presume an existing capability", () => {
+    const synth = (category: string, title: string, items: Evidence[], matrix: Run["matrix"] = []) => {
+      const run = runOf(items, matrix);
+      const rec = { title, category, problem: title, rationale: "r", expectedValue: "v", effort: "M", impact: "medium", risks: "", dependencies: [], invalidatedIf: [], implementationDirection: "Extend it.", acceptanceCriteria: ["Done."], nonGoals: [], evidenceIds: items.map((e) => e.id) };
+      return synthesisRecommendations({ run, registry: new EvidenceRegistry(items) } as never, [rec as never]).drafts[0]!;
+    };
+    it("the auditor's scenario: IMPROVE citing the denial is downgraded to INVESTIGATE", () => {
+      const d = synth("IMPROVE", "Improve data mapping", [own("S1", DENIAL, "denies_component")]);
+      expect(d.category).toBe("INVESTIGATE");
+      expect(d.originalProposal?.category).toBe("IMPROVE");
+      expect(d.downgradeNote).toMatch(/does not have|denies/);
+    });
+    it("legitimate affirmative recommendations are preserved", () => {
+      expect(synth("IMPROVE", "Improve data mapping", [own("S2", "Acme maps roster data to certificate fields.", "supports")]).category).toBe("IMPROVE");
+      expect(synth("PRESERVE", "Preserve data mapping", [own("S3", "Acme provides data mapping on the Pro plan.", "conditional")]).category).toBe("PRESERVE");
+      expect(synth("IMPROVE", "Improve data mapping", [own("S4", "Acme imports roster files, but data mapping is limited to ten columns.", "limited")]).category).toBe("IMPROVE");
+    });
+    it("only competitor evidence cannot justify improving the product's own capability", () => {
+      const rival = ev("S5", "Rival maps roster data to certificate fields.", { subject: "Rival", subjectKind: "competitor", url: "https://rival.example/x", publisher: "rival.example", relation: { dimensionId: "D1", verdict: "supports", reasons: [] } });
+      expect(synth("IMPROVE", "Improve data mapping", [rival]).category).toBe("INVESTIGATE");
+    });
+    it("contradictory or ambiguous own evidence is downgraded", () => {
+      expect(synth("IMPROVE", "Improve data mapping", [own("S6", "Acme provides data mapping for every template.", "supports"), own("S7", DENIAL, "denies_component")]).category).toBe("INVESTIGATE");
+      expect(synth("MODIFY", "Modify data mapping", [own("S8", "It is unclear whether Acme provides data mapping.", "polarity_unclear")]).category).toBe("INVESTIGATE");
+    });
+    it("a matrix cell showing the capability absent or disputed overrides a presumption", () => {
+      const cell = (status: string) => [{ entityId: "product", dimensionId: "D1", status, evidenceIds: [], note: "" }] as unknown as Run["matrix"];
+      expect(synth("IMPROVE", "Improve roster import and data mapping", [own("S9", "Acme maps roster data to certificate fields.", "supports")], cell("absent")).category).toBe("INVESTIGATE");
+    });
+    it("ADD and INVESTIGATE proposals are not subject to the presumption check", () => {
+      expect(synth("ADD", "Add data mapping", [own("S10", DENIAL, "denies_component")]).category).toBe("ADD");
+    });
   });
 });

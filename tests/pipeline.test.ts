@@ -157,6 +157,76 @@ describe("retired and cross-competitor passages end to end (SYNTHETIC)", () => {
   }, 20_000);
 });
 
+describe("P1-02 end to end: a denied capability never yields an unsupported IMPROVE (SYNTHETIC)", () => {
+  const DENIAL = "The app does not provide data mapping.";
+  const dims = [
+    { name: "Bulk certificate generation", description: "Create many certificates from data." },
+    { name: "Roster import and data mapping", description: "Import rosters and map their data to certificate fields." },
+    { name: "Visual template editor", description: "Design templates visually." },
+    { name: "Offline operation", description: "Works without internet." },
+  ];
+  const D2 = "d2_roster_import_and_data_mapping";
+  const synthesisWith = (task: string, recs: object[], findings: object[]) => {
+    void task;
+    return { json: { id: "answer_2", object: "answer", result: { sources: [], json_content: JSON.stringify({ findings, recommendations: recs }) } } };
+  };
+  const run = async (product: { support: string[]; negate: string[] }, proposal: (ids: { denial?: string; affirm?: string }) => { recs: object[]; findings: object[] }) => {
+    const md = (url: string) => (url.includes("acme") ? ["# Acme Certify", "Bulk certificate generation from Excel or CSV files.", ...product.support, ...product.negate].join("\n\n") : undefined);
+    return runWith({
+      "/v1/scrapes": (body) => {
+        const url = String(body.url_to_scrape);
+        const page = md(url) ?? (url.includes("certomatic") ? "# CertoMatic\n\nImport your roster and map the data in each column to certificate fields.\n\nGenerate thousands of certificates from a Google Sheet in seconds." : undefined);
+        if (!page) return undefined;
+        const json = url.includes("acme")
+          ? { product_summary: "Desktop app.", d1_bulk_certificate_generation_supporting_quotes: ["Bulk certificate generation from Excel or CSV files."], d1_bulk_certificate_generation_non_support_quotes: [],
+            [`${D2}_supporting_quotes`]: product.support, [`${D2}_non_support_quotes`]: product.negate }
+          : url.includes("certomatic")
+            ? { product_summary: "Online.", d1_bulk_certificate_generation_supporting_quotes: ["Generate thousands of certificates from a Google Sheet in seconds."], d1_bulk_certificate_generation_non_support_quotes: [],
+              [`${D2}_supporting_quotes`]: ["Import your roster and map the data in each column to certificate fields."], [`${D2}_non_support_quotes`]: [] }
+            : undefined;
+        if (!json) return undefined;
+        return { json: { id: "s", object: "scrape", url_to_scrape: url, credits_consumed: body.llm_extract ? 10 : 1,
+          result: { markdown_content: page, json_content: body.llm_extract ? JSON.stringify(json) : null, page_metadata: { status_code: 200, title: url } } } };
+      },
+      "/v1/answers": (body) => {
+        const task = String(body.task);
+        if (task.startsWith("Research the competitive landscape")) {
+          return { json: { id: "a1", object: "answer", result: { sources: ["https://certomatic.example/"], json_content: JSON.stringify({
+            category: "Certificate generation software",
+            competitors: [{ name: "CertoMatic", website: "https://certomatic.example", kind: "direct", why_relevant: "Roster import." }],
+            capability_dimensions: dims, customer_pain_points: [],
+          }) } } };
+        }
+        const idOf = (text: string) => new RegExp(`(E\\d+) \\| Acme Certify \\| [^|]+\\| "${text.slice(0, 30).replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`).exec(task)?.[1];
+        const p = proposal({ denial: idOf(DENIAL), affirm: product.support[0] ? idOf(product.support[0]) : undefined });
+        return synthesisWith(task, p.recs, p.findings);
+      },
+    });
+  };
+  const improve = (id?: string) => ({ title: "Improve data mapping", category: "IMPROVE", problem: "Data mapping could be more flexible.", rationale: "Competitors map columns.", expected_value: "v", effort: "M", impact: "medium", risks: "", dependencies: [], invalidated_if: [], implementation_direction: "Extend the existing data mapping.", acceptance_criteria: ["Mapping supports more columns."], non_goals: [], evidence_ids: id ? [id] : [] });
+
+  it("the auditor's exact scenario: denial only → no IMPROVE anywhere; the finding that presumes it is contradicted", async () => {
+    let denialId: string | undefined;
+    const { run: r } = await run({ support: [], negate: [DENIAL] }, ({ denial }) => {
+      denialId = denial;
+      return { recs: [improve(denial)], findings: [{ kind: "strength", statement: "Acme Certify provides data mapping.", evidence_ids: denial ? [denial] : [], source_urls: [] }] };
+    });
+    expect(denialId).toBeTruthy();
+    const ev = r.evidence.find((e) => e.id === denialId)!;
+    expect(ev.relation?.verdict).toBe("denies_component");
+    expect(r.matrix.find((m) => m.entityId === "product" && m.dimensionId === "D2")?.status).toBe("unknown");
+    expect(r.recommendations.filter((x) => x.category === "IMPROVE")).toEqual([]);
+    expect(r.recommendations.some((x) => x.category === "INVESTIGATE" && x.originalProposal?.category === "IMPROVE")).toBe(true);
+    expect(r.findings.find((f) => /provides data mapping/.test(f.statement))?.verification.status).toBe("contradicted");
+  }, 20_000);
+
+  it("affirmative product evidence keeps a legitimate synthesized IMPROVE", async () => {
+    const support = ["Acme Certify imports roster files and maps the data in each column to certificate fields."];
+    const { run: r } = await run({ support, negate: [] }, ({ affirm }) => ({ recs: [improve(affirm)], findings: [] }));
+    expect(r.recommendations.some((x) => x.category === "IMPROVE" && x.title === "Improve data mapping")).toBe(true);
+  }, 20_000);
+});
+
 describe("downstream decisions respect why a cell is partial (Final Strike)", () => {
   // The product cell's evidence carries the affirmative verdict its partial basis implies (IMPROVE now requires affirmative evidence).
   const ctxWith = (partialBasis: "limited" | "incomplete_evidence") => ({

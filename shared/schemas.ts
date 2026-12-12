@@ -351,9 +351,12 @@ export type Verification = z.infer<typeof VerificationSchema>;
 
 export const ClauseCheckSchema = z.object({
   text: z.string(),
-  status: z.enum(["supported", "partially_supported", "unsupported"]),
+  /** "contradicted": the best-matching passage states the opposite (a denial of an affirmative clause, or vice versa). */
+  status: z.enum(["supported", "partially_supported", "unsupported", "contradicted"]),
   evidenceId: z.string().nullable(),
   support: z.number(),
+  /** A cited passage that states the opposite of a clause another passage supports. */
+  contradictedBy: z.string().nullable().optional(),
 });
 
 export const FindingSchema = z.object({

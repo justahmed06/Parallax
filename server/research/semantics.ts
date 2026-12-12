@@ -213,6 +213,71 @@ export function checkComponents(dimensionName: string, passage: string): Compone
   return { components, met: components.filter((c) => c.met).length };
 }
 
+/* ----------------------------------------------------------------------------------------------- scoped polarity */
+
+/**
+ * Clause segments: a negative cue governs the segment it sits in, not the whole passage ("No account is required. Acme maps data"
+ * denies nothing about mapping). Segments break at sentence punctuation and contrastive conjunctions, and at "and" when a new
+ * predicate follows ("does not require an account and maps data"). Commas do not break a segment, so "not Gmail, Outlook or SMTP"
+ * stays one denial.
+ */
+const SEGMENT_BREAK = /[.;:!?]+(?:\s+|$)|\s*,?\s+(?:but|while|whereas|however|although|though|yet)\s+|\s+and\s+(?=(?:it|they|you|we|can|also|then|still|is|are)\b|[a-z]+s\b(?!\s*(?:,|and|or|\.|$)))/i;
+export function clauseSegments(text: string): string[] {
+  return text.split(SEGMENT_BREAK).map((x) => (x ?? "").trim()).filter((x) => contentTokens(x).length > 0);
+}
+/** Hedged or speculative wording: neither an affirmation nor a denial. */
+const HEDGE = /\b(unclear|uncertain|unknown|might|possibly|perhaps|whether|reportedly|rumou?red|seems?|appears? to|not (?:yet )?(?:clear|confirmed|documented|established|verified))\b/i;
+/** Verbs and words that say nothing about which capability is meant. */
+const GENERIC = new Set(["provid", "support", "offer", "includ", "hav", "has", "allow", "let", "enabl", "featur", "us", "work", "app", "tool", "product", "softwar", "abl", "avail", "requir"].map(root));
+
+export type Polarity = "affirmative" | "negative" | "mixed" | "unclear" | "none";
+
+const targetRoots = (target: string, ignore: readonly string[]) => {
+  const skip = new Set(ignore.flatMap((n) => [...rootsOf(n)]));
+  return [...rootsOf(target)].filter((r) => !skip.has(r) && !GENERIC.has(r));
+};
+
+/**
+ * What a passage says about a target (a capability or a claim), segment by segment: segments that mention the target are
+ * affirmative, negative (a negative or retired cue in that segment) or hedged. Segments that do not mention it are ignored.
+ * `ignore` names (the product, competitors) never count as mentioning the target.
+ */
+export function polarityToward(passage: string, target: string, ignore: readonly string[] = []): Polarity {
+  const roots = targetRoots(target, ignore);
+  if (!roots.length) return "none";
+  let aff = false, neg = false, hedged = false;
+  for (const seg of clauseSegments(passage)) {
+    const r = rootsOf(seg.replace(/[-–]/g, " "));
+    if (!roots.some((x) => hasRoot(r, x))) continue;
+    if (HEDGE.test(seg)) hedged = true;
+    else if (NEGATION.test(seg) || RETIRED.test(seg)) neg = true;
+    else aff = true;
+  }
+  if (aff && neg) return "mixed";
+  if (neg) return "negative";
+  if (aff) return hedged ? "unclear" : "affirmative";
+  return hedged ? "unclear" : "none";
+}
+
+/** Verdicts that are never an affirmation, whatever the wording (not counted by the matrix). */
+const NON_AFFIRMING = new Set<string>(["polarity_unclear", "recommendation", "unrelated", "other_entity", "ambiguous_entity"]);
+const NEGATIVE_VERDICT = new Set<string>(["negates", "denies_component"]);
+
+/**
+ * The single interpretation shared by the matrix gate, finding verification and recommendation validation: what one stored
+ * evidence item says about a target. Wording about the target decides; when the passage does not mention the target in its own
+ * words, the stored matrix verdict (computed for that capability) decides. Passages the matrix refused to count never affirm.
+ */
+export function evidencePolarity(e: { passage: string; relation?: { verdict: string } | null }, target: string, ignore: readonly string[] = []): Polarity {
+  const v = e.relation?.verdict;
+  if (v && NON_AFFIRMING.has(v)) return "unclear";
+  const p = polarityToward(e.passage, target, ignore);
+  if (p !== "none") return p;
+  if (v && NEGATIVE_VERDICT.has(v)) return "negative";
+  if (v && SUPPORTING.has(v as Verdict)) return "affirmative";
+  return "none";
+}
+
 /* ----------------------------------------------------------------------------------------------- statement type */
 
 export type StatementType = "description" | "instruction" | "recommendation";
@@ -294,17 +359,24 @@ function classifyRelationInner(i: RelationInput): { verdict: Verdict; reasons: s
   const partial = parts.components.length > 1 && parts.met > 0 && parts.met < parts.components.length;
   const missingText = parts.components.filter((c) => !c.met).map((c) => `"${c.text}"`).join(", ");
   if (i.claimedPolarity === "negate") {
-    if (partial && (negated || retired)) {
+    // A negative governs its own clause segment (shared with verification): only components named in a negative segment are denied.
+    const negText = clauseSegments(i.passage).filter((seg) => (NEGATION.test(seg) || RETIRED.test(seg)) && !HEDGE.test(seg)).join(". ");
+    if (!negText) {
+      return deprecated
+        ? { verdict: "polarity_unclear", reasons: ["Describes the capability as deprecated or legacy: it may still work, so this is neither support nor absence; not counted."] }
+        : { verdict: "polarity_unclear", reasons: ["Returned as a non-support statement, but the passage contains no explicit negative; not counted."] };
+    }
+    const denied = parts.components.filter((c) => polarityToward(negText, c.text, [i.subjectName, ...i.otherEntityNames]) !== "none");
+    if (!denied.length) {
+      return { verdict: "polarity_unclear", reasons: [`The passage's negative statement does not concern "${i.dimension.name}"; not counted as a denial.`] };
+    }
+    if (denied.length < parts.components.length) {
       // Denying one component says nothing affirmative about the others (P1-02): negative evidence, never support.
-      const deniedText = parts.components.filter((c) => c.met).map((c) => `"${c.text}"`).join(", ");
-      return { verdict: "denies_component", reasons: [`Denies part of "${i.dimension.name}" (${deniedText}). It establishes nothing about ${missingText}, so it is kept as negative evidence, not as support or as absence of the whole capability.`] };
+      const deniedText = denied.map((c) => `"${c.text}"`).join(", ");
+      const rest = parts.components.filter((c) => !denied.includes(c)).map((c) => `"${c.text}"`).join(", ");
+      return { verdict: "denies_component", reasons: [`Denies part of "${i.dimension.name}" (${deniedText}). It establishes nothing about ${rest}, so it is kept as negative evidence, not as support or as absence of the whole capability.`] };
     }
-    if (deprecated && !retired && !negated) {
-      return { verdict: "polarity_unclear", reasons: ["Describes the capability as deprecated or legacy: it may still work, so this is neither support nor absence; not counted."] };
-    }
-    return negated || retired
-      ? { verdict: "negates", reasons: [retired && !negated ? "Passage states this capability was removed, discontinued or is no longer offered." : "Passage contains an explicit negative statement about this capability."] }
-      : { verdict: "polarity_unclear", reasons: ["Returned as a non-support statement, but the passage contains no explicit negative; not counted."] };
+    return { verdict: "negates", reasons: [retired && !negated ? "Passage states this capability was removed, discontinued or is no longer offered." : "Passage contains an explicit negative statement about this capability."] };
   }
   if (retired || deprecated) {
     return { verdict: "polarity_unclear", reasons: ["Returned as supporting, but the passage describes the capability as deprecated, removed, discontinued or formerly offered; not counted as current support."] };

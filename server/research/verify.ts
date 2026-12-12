@@ -3,7 +3,7 @@ import type { RunContext } from "./context.js";
 import { BudgetExceededError, CancelledError } from "./gateway.js";
 import type { InvestigationStats } from "./investigate.js";
 import { classificationForRole, isIndependentSource, knownOwnerKey, ownerKey, pageRecord, publisherOf, redactDiagnostic, retrievalProblem, roleFor, roleLimitation, runOwners, type PageRecord } from "./provenance.js";
-import { pageText } from "./semantics.js";
+import { evidencePolarity, pageText, polarityToward, type Polarity } from "./semantics.js";
 import { cleanText, contentTokens, normalizeForMatch, normalizeName, termSupport } from "./text.js";
 import { scrapePage } from "./understand.js";
 
@@ -52,17 +52,46 @@ export function clausesOf(statement: string): string[] {
 
 type ClauseCheck = NonNullable<Finding["assessment"]>["clauses"][number];
 
-/** Each clause must be supported by a single passage; overlap is never pooled across passages. Order-independent. */
-export function checkClauses(statement: string, passages: { id: string; passage: string }[]): ClauseCheck[] {
+/** Is a claim (or clause) an assertion that something is missing? Hedged wording is not. */
+export const claimPolarity = (text: string, ignore: readonly string[] = []): "affirmative" | "negative" =>
+  !HEDGED.test(text) && (ABSENCE_ASSERTION.test(text) || polarityToward(text, text, ignore) === "negative") ? "negative" : "affirmative";
+/** How a passage's polarity toward a clause relates to the clause's own polarity (P1-02). */
+export function polarityRelation(clause: "affirmative" | "negative", passage: Polarity): "agrees" | "opposes" | "weak" {
+  if (passage === "mixed" || passage === "unclear") return "weak";
+  if (clause === "negative") return passage === "negative" ? "agrees" : passage === "affirmative" ? "opposes" : "weak";
+  return passage === "negative" ? "opposes" : "agrees";
+}
+
+/**
+ * Each clause must be supported by a single passage; overlap is never pooled across passages. Order-independent. Polarity-aware:
+ * a passage that denies what the clause affirms (or affirms what it denies) cannot support it and is reported as contradicting
+ * it; hedged or mixed passages can support a clause only partially. Polarity uses the shared interpretation (evidencePolarity).
+ */
+export function checkClauses(statement: string, passages: { id: string; passage: string; relation?: { verdict: string } | null }[], ignore: readonly string[] = []): ClauseCheck[] {
   const sorted = [...passages].sort((a, b) => a.id.localeCompare(b.id));
   return clausesOf(statement).map((text) => {
-    let best = { id: null as string | null, support: 0 };
+    const cp = claimPolarity(text, ignore);
+    const best = { id: null as string | null, support: 0 };
+    const weak = { id: null as string | null, support: 0 };
+    const opposing = { id: null as string | null, support: 0 };
     for (const p of sorted) {
       const s = termSupport(text, p.passage);
-      if (s > best.support + 1e-9) best = { id: p.id, support: s };
+      const rel = polarityRelation(cp, evidencePolarity(p, text, ignore));
+      const slot = rel === "agrees" ? best : rel === "weak" ? weak : opposing;
+      if (s > slot.support + 1e-9) { slot.id = p.id; slot.support = s; }
     }
-    const status = best.support >= CLAUSE_THRESHOLD ? "supported" : best.support >= CLAUSE_PARTIAL_THRESHOLD ? "partially_supported" : "unsupported";
-    return { text: cleanText(text, 240), status, evidenceId: best.id, support: Math.round(best.support * 100) / 100 };
+    const level = (s: number) => (s >= CLAUSE_THRESHOLD ? "supported" : s >= CLAUSE_PARTIAL_THRESHOLD ? "partially_supported" : "unsupported");
+    const round = (s: number) => Math.round(s * 100) / 100;
+    const contradicts = opposing.support >= CLAUSE_THRESHOLD;
+    if (level(best.support) === "supported") {
+      return { text: cleanText(text, 240), status: "supported", evidenceId: best.id, support: round(best.support), contradictedBy: contradicts ? opposing.id : null };
+    }
+    if (contradicts && best.support < CLAUSE_PARTIAL_THRESHOLD && weak.support < CLAUSE_PARTIAL_THRESHOLD) {
+      return { text: cleanText(text, 240), status: "contradicted", evidenceId: opposing.id, support: round(opposing.support) };
+    }
+    const partial = best.support >= weak.support ? best : weak;
+    const status = level(partial.support) === "unsupported" ? "unsupported" : "partially_supported";
+    return { text: cleanText(text, 240), status, evidenceId: partial.id, support: round(partial.support), contradictedBy: contradicts ? opposing.id : null };
   });
 }
 
@@ -92,21 +121,35 @@ export function assessFinding(
     if (entity && dim) {
       const cell = run.matrix.find((m) => m.entityId === entity.id && m.dimensionId === dim.id);
       const evidenceGap = cell?.status === "partial" && cell.partialBasis === "incomplete_evidence";
-      if (cell && !evidenceGap && ["confirmed", "claimed", "partial", "conditional"].includes(cell.status)) {
+      // A cell holding a stored denial (of the whole capability or a component) is not "missing evidence", and a partial cell that
+      // is partial because of a denial does not contradict a gap claim: the clause check below decides against the denial itself.
+      const denial = !!cell && cell.evidenceIds.some((id) => ["negates", "denies_component"].includes(ctx.registry.get(id)?.relation?.verdict ?? ""));
+      if (denial && (cell!.status === "unknown" || cell!.status === "partial")) {
+        // fall through to the clause-level check
+      } else if (cell && !evidenceGap && ["confirmed", "claimed", "partial", "conditional"].includes(cell.status)) {
         return { status: "contradicted", method: "Matrix cross-check", detail: `Asserts a gap in "${dim.name}" for ${entity.name}, but evidence ${cell.evidenceIds.join(", ")} shows it ${cell.status}.`, classification: "contradictory" };
       }
-      if (cell?.status === "disputed") {
+      if (!denial && cell?.status === "disputed") {
         return { status: "partially_supported", method: "Matrix cross-check", detail: `Asserts a gap in "${dim.name}" for ${entity.name}; the source both describes and denies it (${cell.evidenceIds.join(", ")}).`, classification: "contradictory" };
       }
-      if (cell && (cell.status === "unknown" || evidenceGap)) {
+      if (denial && !grounded.length) {
+        // The claim cites nothing, but the matrix holds the denial it describes: check the claim against that denial.
+        for (const id of cell!.evidenceIds) {
+          const e = ctx.registry.get(id);
+          if (e && GROUNDED.has(e.grounding) && ["negates", "denies_component"].includes(e.relation?.verdict ?? "")) grounded.push(e);
+        }
+      } else if (!denial && cell && (cell.status === "unknown" || evidenceGap)) {
         return { status: "unsupported", method: "Matrix cross-check", detail: `Asserts absence of "${dim.name}" for ${entity.name}, but evidence is only missing — missing evidence is not proof of absence.`, classification: "assumption" };
       }
     }
   }
 
   if (grounded.length) {
-    const clauses = checkClauses(finding.statement, grounded.map((e) => ({ id: e.id, passage: e.passage })));
-    const used = grounded.filter((e) => clauses.some((c) => c.evidenceId === e.id && c.status !== "unsupported"));
+    const names = [run.input.name, ...run.competitors.map((c) => c.name)];
+    const clauses = checkClauses(finding.statement, grounded.map((e) => ({ id: e.id, passage: e.passage, relation: e.relation })), names);
+    const used = grounded.filter((e) => clauses.some((c) => c.evidenceId === e.id && c.status !== "unsupported" && c.status !== "contradicted"));
+    const contradicted = clauses.filter((c) => c.status === "contradicted");
+    const conflicting = clauses.filter((c) => c.contradictedBy);
     // Only positively identified owners count (P1-01); unknown-owner excerpts still support clauses but are not owners.
     const publishers = new Set(used.map((e) => knownOwnerKey(e.url)).filter((k): k is string => !!k));
     const unknownOwners = used.filter((e) => !knownOwnerKey(e.url)).length;
@@ -117,9 +160,17 @@ export function assessFinding(
     const limitations: string[] = [];
     let status: Finding["verification"]["status"] = clauses.every((c) => c.status === "supported")
       ? "supported"
-      : clauses.some((c) => c.status !== "unsupported")
+      : clauses.some((c) => c.status === "supported" || c.status === "partially_supported")
         ? "partially_supported"
-        : "unsupported";
+        : contradicted.length ? "contradicted" : "unsupported";
+    if (status !== "contradicted" && contradicted.length) {
+      status = status === "supported" ? "partially_supported" : status;
+      limitations.push(`Cited evidence states the opposite of part of the claim (${contradicted.map((c) => c.evidenceId).join(", ")}).`);
+    }
+    if (status === "supported" && conflicting.length) {
+      status = "partially_supported";
+      limitations.push(`Cited passages conflict: ${conflicting.map((c) => `${c.evidenceId} supports a clause that ${c.contradictedBy} contradicts`).join("; ")}.`);
+    }
     if (status === "supported" && used.every((e) => WEAK_ROLES.has(roleOf(e)))) {
       status = "partially_supported";
       limitations.push("Only search listings or your own statements support it; neither can confirm a claim on its own.");
@@ -137,12 +188,12 @@ export function assessFinding(
     if (selfOnly) limitations.push("Supported only by self-published material (documentation or marketing); not independently tested.");
     const userOnly = used.length > 0 && used.every((e) => roleOf(e) === "user_input");
     const ok = clauses.filter((c) => c.status === "supported").length;
-    const detail = `${ok}/${clauses.length} clause(s) supported by a single cited passage; ${publishers.size} distinct owner(s), ${independent.size} independent${unknownOwners ? `; ${unknownOwners} excerpt(s) of unknown ownership (not counted as owners)` : ""}. ${limitations.join(" ")}`.trim();
+    const detail = `${status === "contradicted" ? "Cited evidence states the opposite of the claim. " : ""}${ok}/${clauses.length} clause(s) supported by a single cited passage; ${publishers.size} distinct owner(s), ${independent.size} independent${unknownOwners ? `; ${unknownOwners} excerpt(s) of unknown ownership (not counted as owners)` : ""}. ${limitations.join(" ")}`.trim();
     return {
       status,
       method: "Clause-level check against individual cited passages",
       detail: status === "unsupported" ? `Cited evidence does not support the claim's clauses. ${detail}` : detail,
-      classification: status === "unsupported" ? "assumption" : userOnly ? "user_provided" : selfOnly && used.every((e) => roleOf(e) !== "self_documentation") ? "vendor_claim" : "inference",
+      classification: status === "unsupported" ? "assumption" : contradicted.length || conflicting.length ? "contradictory" : userOnly ? "user_provided" : selfOnly && used.every((e) => roleOf(e) !== "self_documentation") ? "vendor_claim" : "inference",
       assessment: { clauses, independentPublishers: independent.size, sourceRoles: roles, limitations },
     };
   }
@@ -152,17 +203,26 @@ export function assessFinding(
   return { status: "unsupported", method: "Reference integrity", detail: "No valid evidence is cited. Treated as an unverified assumption.", classification: "assumption" };
 }
 
-export type RetrievalOutcome = { url: string; status: "supported" | "partially_supported" | "unsupported" | "failed"; support: number; evidenceId: string | null; cached: boolean };
-const RANK = { supported: 3, partially_supported: 2, unsupported: 1, failed: 0 } as const;
+export type RetrievalOutcome = { url: string; status: "supported" | "partially_supported" | "unsupported" | "contradicted" | "failed"; support: number; evidenceId: string | null; cached: boolean };
+const RANK = { supported: 3, partially_supported: 2, unsupported: 1, contradicted: 1, failed: 0 } as const;
 
-/** Combine independent retrieval checks for one finding. The result does not depend on retrieval order. */
-export function aggregateRetrieval(outcomes: RetrievalOutcome[]): { status: "supported" | "partially_supported" | "unsupported" | null; detail: string; evidenceIds: string[] } {
+/**
+ * Combine independent retrieval checks for one finding. The result does not depend on retrieval order. A page whose best passage
+ * states the opposite of the claim makes the finding contradicted when nothing supports it, and only partially supported when
+ * another page supports it (P1-02).
+ */
+export function aggregateRetrieval(outcomes: RetrievalOutcome[]): { status: "supported" | "partially_supported" | "unsupported" | "contradicted" | null; detail: string; evidenceIds: string[] } {
   const sorted = [...outcomes].sort((a, b) => a.url.localeCompare(b.url));
   const checked = sorted.filter((o) => o.status !== "failed");
-  const best = checked.reduce<RetrievalOutcome | null>((b, o) => (!b || RANK[o.status] > RANK[b.status] || (RANK[o.status] === RANK[b.status] && o.support > b.support) ? o : b), null);
+  const best = checked.filter((o) => o.status !== "contradicted").reduce<RetrievalOutcome | null>((b, o) => (!b || RANK[o.status] > RANK[b.status] || (RANK[o.status] === RANK[b.status] && o.support > b.support) ? o : b), null);
+  const contradicted = checked.some((o) => o.status === "contradicted");
+  const bestStatus = best?.status as "supported" | "partially_supported" | "unsupported" | undefined;
+  const status = contradicted
+    ? bestStatus === "supported" || bestStatus === "partially_supported" ? "partially_supported" : "contradicted"
+    : bestStatus ?? null;
   const parts = sorted.map((o) => `${o.url} → ${o.status.replace(/_/g, " ")}${o.status === "failed" ? "" : ` (${Math.round(o.support * 100)}% of key terms${o.cached ? ", page already retrieved" : ""})`}`);
   return {
-    status: best ? (best.status as "supported" | "partially_supported" | "unsupported") : null,
+    status,
     detail: `Independent retrieval of cited sources: ${parts.join("; ")}.`,
     evidenceIds: [...new Set(sorted.filter((o) => o.evidenceId && o.status !== "unsupported").map((o) => o.evidenceId!))].sort(),
   };
@@ -258,7 +318,10 @@ export async function verify(ctx: RunContext, stats: InvestigationStats): Promis
       const role = roleFor(url, null, entityUrls);
       for (const s of t.statements) {
         const best = bestPassage(s.text, page.markdown);
-        const status = best.support >= RETRIEVAL_THRESHOLD ? "supported" : best.support >= RETRIEVAL_PARTIAL_THRESHOLD ? "partially_supported" : "unsupported";
+        const lexical = best.support >= RETRIEVAL_THRESHOLD ? "supported" : best.support >= RETRIEVAL_PARTIAL_THRESHOLD ? "partially_supported" : "unsupported";
+        // Polarity-aware (shared interpretation): a best passage that denies what the claim affirms contradicts it.
+        const polarity = lexical === "unsupported" ? "agrees" : polarityRelation(claimPolarity(s.text, entityNames), polarityToward(best.passage, s.text, entityNames));
+        const status: RetrievalOutcome["status"] = polarity === "opposes" ? (lexical === "supported" ? "contradicted" : "unsupported") : polarity === "weak" && lexical === "supported" ? "partially_supported" : lexical;
         let id: string | null = null;
         if (status !== "unsupported" && best.passage) {
           const passageNorm = normalizeForMatch(best.passage);
@@ -276,7 +339,7 @@ export async function verify(ctx: RunContext, stats: InvestigationStats): Promis
             publishedAt: null, lastUpdatedAt: null, relation: null,
             limitations: [
               roleLimitation(role),
-              `Best passage for a provider citation; shares ${Math.round(best.support * 100)}% of the claim's key terms${status === "partially_supported" ? " — the claim goes beyond what the page clearly states" : ""}.`,
+              `Best passage for a provider citation; shares ${Math.round(best.support * 100)}% of the claim's key terms${status === "contradicted" ? " — but it states the opposite of the claim" : status === "partially_supported" ? " — the claim goes beyond what the page clearly states" : ""}.`,
               ...(cachedPage ? ["Checked against the page Parallax had already retrieved earlier in this run (original retrieval time kept)."] : []),
             ],
           });
@@ -297,8 +360,9 @@ export async function verify(ctx: RunContext, stats: InvestigationStats): Promis
       f.verification.detail += ` ${agg.detail}`;
       continue;
     }
-    f.verification = { status: agg.status, method: "Independent retrieval + lexical check", detail: agg.detail };
+    f.verification = { status: agg.status, method: "Independent retrieval + lexical and polarity check", detail: agg.detail };
     if (agg.status === "unsupported") f.classification = "assumption";
+    if (agg.status === "contradicted" || list.some((o) => o.status === "contradicted")) f.classification = "contradictory";
   }
   if (cacheChecks) summary.notes.push(`${cacheChecks} provider-cited source(s) were checked against pages already retrieved in this run (no new request).`);
 
