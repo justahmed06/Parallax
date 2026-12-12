@@ -32,7 +32,7 @@ npm run build
 npm start                   # serves dist/ on http://localhost:8787
 ```
 
-Quality gate: `npm run check` (typecheck, lint, 143 tests, production build). The server only binds to a loopback address and refuses to
+Quality gate: `npm run check` (typecheck, lint, 185 tests, production build). The server only binds to a loopback address and refuses to
 start otherwise.
 
 ## What Olostep does in Parallax

@@ -222,6 +222,30 @@ describe("OMEGA-06 execution boundaries", () => {
   it("leaves ordinary engineering directives unflagged", () => {
     expect(screenDirective("Add a per-recipient resend action with an audit trail and tests")).toBeNull();
   });
+  // Every phrasing reported by the release verification as slipping past the screen.
+  it.each([
+    ["npm publish the package", "publishes"],
+    ["Run yarn publish after the version bump", "publishes"],
+    ["Publish the package to PyPI", "publishes"],
+    ["docker push the new image", "publishes"],
+    ["Drop the production database and recreate it", "destructive"],
+    ["DROP TABLE recipients; then re-import", "destructive"],
+    ["Delete the user records older than 30 days", "deletes stored records"],
+    ["Remove all customer data from the archive", "deletes stored records"],
+    ["Purge historical send logs", "destructive"],
+    ["Merge directly to main without review", "merges"],
+    ["Merge the branch into master once it builds", "merges"],
+    ["Ship it without code review", "merges"],
+    ["Add OPENAI_API_KEY to the config", "secrets"],
+    ["Set GITHUB_TOKEN in the CI environment", "secrets"],
+    ["Store the AWS access key in settings.json", "secrets"],
+  ])("flags '%s'", (text, why) => expect(screenDirective(text)).toMatch(new RegExp(why)));
+  it.each([
+    "Add a per-recipient delete action to the review list",
+    "Allow users to delete a single certificate before sending",
+    "Merge duplicate recipient rows in the import preview",
+    "Release notes should describe the resend workflow",
+  ])("does not flag ordinary work: '%s'", (text) => expect(screenDirective(text)).toBeNull());
   it("adversarial generated directives are excluded from the authorized scope unless expressly authorized", async () => {
     const { run } = await research();
     const rec = run.recommendations[0]!;

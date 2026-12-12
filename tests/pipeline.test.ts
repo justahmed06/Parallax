@@ -116,6 +116,42 @@ describe("research pipeline (mocked provider)", () => {
   });
 });
 
+describe("retired and cross-competitor passages end to end (SYNTHETIC)", () => {
+  it("neither a discontinued capability nor a comparison passage becomes a capability cell", async () => {
+    const md = [
+      "# CertoMatic",
+      "Email delivery was discontinued in 2025; export the PDFs and send them yourself.",
+      "Compared to certgen-oss, CertoMatic can generate thousands of certificates from a Google Sheet.",
+      "Design certificates in a drag-and-drop editor.",
+    ].join("\n\n");
+    const { run } = await runWith({
+      "/v1/scrapes": (body) => {
+        if (!String(body.url_to_scrape).includes("certomatic")) return undefined;
+        const json = {
+          product_summary: "Online certificate designer.",
+          d1_bulk_certificate_generation_supporting_quotes: ["Compared to certgen-oss, CertoMatic can generate thousands of certificates from a Google Sheet."],
+          d1_bulk_certificate_generation_non_support_quotes: [],
+          d2_email_delivery_supporting_quotes: ["Email delivery was discontinued in 2025; export the PDFs and send them yourself."],
+          d2_email_delivery_non_support_quotes: [],
+          d3_visual_template_editor_supporting_quotes: ["Design certificates in a drag-and-drop editor."],
+          d3_visual_template_editor_non_support_quotes: [],
+          d4_offline_operation_supporting_quotes: [], d4_offline_operation_non_support_quotes: [],
+        };
+        return { json: { id: "scrape_x", object: "scrape", url_to_scrape: body.url_to_scrape, credits_consumed: 10,
+          result: { markdown_content: md, json_content: JSON.stringify(json), page_metadata: { status_code: 200, title: "CertoMatic" } } } };
+      },
+    });
+    const certo = run.competitors.find((c) => c.name === "CertoMatic")!.id;
+    const cell = (d: string) => run.matrix.find((m) => m.entityId === certo && m.dimensionId === d)!;
+    expect(cell("D2").status).toBe("unknown");
+    expect(cell("D1").status).toBe("unknown");
+    expect(cell("D3").status).toBe("claimed");
+    const relations = run.evidence.filter((e) => e.subject === "CertoMatic" && e.relation).map((e) => e.relation!.verdict);
+    expect(relations).toContain("polarity_unclear"); // the discontinued passage is kept for review, never counted
+    expect(cell("D1").rejected?.join(" ")).toMatch(/names both CertoMatic and certgen-oss/);
+  }, 20_000);
+});
+
 describe("partial failures and budgets", () => {
   it("continues when a competitor cannot be retrieved", async () => {
     const { run } = await runWith({

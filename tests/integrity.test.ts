@@ -135,6 +135,78 @@ describe("OMEGA-01 evidence semantics", () => {
   });
 });
 
+/* Release-verification findings (Final Patch): retired capabilities and cross-competitor attribution. */
+describe("retired capabilities are never current support", () => {
+  const BULK = dim("D9", "Bulk email delivery", "Send personalised certificates to many recipients by email");
+  const rel = (passage: string, claimedPolarity: "support" | "negate" = "support") =>
+    classifyRelation({ passage, dimension: BULK, subjectName: "Certifier", otherEntityNames: ["CredSure"], claimedPolarity }).verdict;
+  it.each([
+    "Bulk email delivery of certificates was deprecated and removed in 2025.",
+    "Bulk email delivery has been discontinued.",
+    "Bulk email delivery of certificates was removed in version 3.",
+    "Certifier formerly supported bulk email delivery of certificates.",
+    "Bulk email delivery was previously available to all recipients.",
+    "Certifier used to support bulk email delivery to recipients.",
+    "Bulk email delivery is deprecated and will be removed.",
+    "Bulk email delivery reached end-of-life in March.",
+    "Bulk email delivery of certificates was phased out last year.",
+  ])("supporting quote '%s' is not counted", (p) => expect(rel(p)).toBe("polarity_unclear"));
+  it.each([
+    "Bulk email delivery of certificates was removed in version 3.",
+    "Bulk email delivery has been discontinued.",
+    "Certifier formerly supported bulk email delivery of certificates.",
+  ])("non-support quote '%s' counts as absent", (p) => expect(rel(p, "negate")).toBe("negates"));
+  it("deprecated-but-present is neither support nor absence", () => {
+    expect(rel("Bulk email delivery is deprecated; use the new campaign sender for recipients.", "negate")).toBe("polarity_unclear");
+  });
+  it("present-tense removal features are unaffected", () => {
+    const dedupe = dim("D10", "Recipient deduplication", "Remove duplicate recipients before sending");
+    expect(classifyRelation({ passage: "Duplicate recipients are removed automatically before sending.", dimension: dedupe, subjectName: "A", otherEntityNames: [], claimedPolarity: "support" }).verdict).toBe("supports");
+  });
+  it("a cell built from a retired passage stays unknown, with the passage kept for review", () => {
+    const c = cellFromQuotes({
+      entityId: "C1", dimension: BULK, page: "Bulk email delivery of certificates was deprecated and removed in 2025.", sourceType: "competitor_site",
+      supporting: ["Bulk email delivery of certificates was deprecated and removed in 2025."], negating: [], subjectName: "Certifier", addEvidence: () => `E${++n}`,
+    }).cell;
+    expect(c.status).toBe("unknown");
+    expect(c.rejected?.[0]).toMatch(/deprecated, removed/);
+  });
+  it("approximate quote location keeps retirement wording", () => {
+    const p = pageText("Bulk email delivery of certificates was discontinued for every recipient list in 2025.");
+    expect(locateQuote("Bulk email delivery of certificates for every recipient list in 2025.", p)).toBeNull();
+  });
+});
+
+describe("cross-competitor attribution is conservative", () => {
+  const BULK = dim("D9", "Bulk email delivery", "Send personalised certificates to many recipients by email");
+  const rel = (passage: string, subject = "Certifier") =>
+    classifyRelation({ passage, dimension: BULK, subjectName: subject, otherEntityNames: ["CredSure", "Certifier"], claimedPolarity: "support" });
+  it.each([
+    "Compared to Certifier, CredSure provides bulk email delivery of certificates.",
+    "Unlike CredSure, Certifier provides bulk email delivery of certificates.",
+    "Certifier and CredSure both offer bulk email delivery of certificates.",
+    "CredSure vs Certifier: bulk email delivery of certificates to recipients.",
+  ])("'%s' is ambiguous and not counted", (p) => {
+    const r = rel(p);
+    expect(r.verdict).toBe("ambiguous_entity");
+    expect(r.reasons[0]).toMatch(/names both Certifier and CredSure/);
+  });
+  it("a passage naming only the rival is still other_entity; naming only the subject still counts", () => {
+    expect(rel("CredSure provides bulk email delivery of certificates.").verdict).toBe("other_entity");
+    expect(rel("Certifier provides bulk email delivery of certificates.").verdict).toBe("supports");
+  });
+  it("an ambiguous passage leaves the cell unknown", () => {
+    const c = cell(dim("D8", "Bulk credential emails", "Email credentials to recipients"),
+      ["CredSure offers bulk credential emails to every recipient."], [], { subject: "CredSure", others: ["Certifier", "CredSure"] });
+    expect(c.cell.status).toBe("claimed"); // names only the subject
+    const amb = cellFromQuotes({
+      entityId: "C1", dimension: BULK, page: "Compared to Certifier, CredSure provides bulk email delivery of certificates.", sourceType: "competitor_site",
+      supporting: ["Compared to Certifier, CredSure provides bulk email delivery of certificates."], negating: [], subjectName: "Certifier", otherEntityNames: ["CredSure"], addEvidence: () => `E${++n}`,
+    }).cell;
+    expect(amb.status).toBe("unknown");
+  });
+});
+
 describe("evidence registry", () => {
   const base = { url: "https://a.com", title: "A", sourceType: "competitor_site" as const, provider: "olostep.scrape" as const, retrievedAt: null, subject: "A", subjectKind: "competitor" as const, retrievalStatus: "retrieved" as const, grounding: "verbatim" as const, classification: "vendor_claim" as const, limitations: [] };
   it("assigns stable sequential IDs and deduplicates identical passages", () => {

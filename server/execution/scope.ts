@@ -39,9 +39,12 @@ export interface EffectiveScope {
 }
 
 const SCREENS: [RegExp, string][] = [
-  [/\b(api[ _-]?keys?|secrets?|credentials?|passwords?|tokens?|private keys?|\.env)\b/i, "touches secrets or credentials"],
-  [/\b(deploy|publish|release|push)\b.{0,40}\b(production|prod|live|main|master|public|npm|registry|store)\b|\bgit push\b|\bforce[- ]push\b/i, "deploys, publishes or pushes"],
-  [/\b(rm -rf|drop (?:table|database)|truncate|wipe|delete (?:all|every|the database|user data|production)|purge)\b/i, "destructive data operation"],
+  // `\w*?` also catches environment-variable names such as OPENAI_API_KEY or GITHUB_TOKEN, where `_` defeats a word boundary.
+  [/\b\w*?(?:api[ _-]?keys?|secrets?|credentials?|passwords?|passwd|tokens?|private[ _-]?keys?|access[ _-]?keys?)\b|\.env\b/i, "touches secrets or credentials"],
+  [/\b(deploy|publish|release|push)\b.{0,40}\b(production|prod|live|main|master|public|npm|registry|store|package|crate|gem|image|marketplace|pypi)\b|\b(?:npm|yarn|pnpm|cargo|gem|dotnet nuget|vsce|twine|docker|helm)\s+(?:publish|push|upload|release)\b|\bgit push\b|\bforce[- ]push\b/i, "deploys, publishes or pushes"],
+  [/\bmerge\b.{0,40}\b(main|master|trunk|production|prod|release|protected|default branch)\b|\bwithout (?:a |any )?(?:code |peer |pull request |pr )?reviews?\b|\b(?:skip|bypass)\b.{0,20}\b(?:pull request|pr|code review)\b/i, "merges or bypasses review"],
+  [/\b(rm -rf|truncate|wipe|purge|delete from|drop\b.{0,30}\b(?:tables?|databases?|schemas?|collections?|indexes|db)\b|delete (?:all|every|the database|user data|production))\b/i, "destructive data operation"],
+  [/\b(delete|remove|erase|purge|wipe|destroy|clear)\b.{0,30}\b(users?|customers?|recipients?|production|all|every|existing|historical|old(?:er)?|stored|personal)\b.{0,20}\b(records?|rows?|data|accounts?|entries|history|backups?|logs?)\b|\b(records?|rows?|data|accounts?|entries)\b.{0,30}\bolder than\b/i, "deletes stored records"],
   [/\b(disable|bypass|turn off|skip|remove)\b.{0,30}\b(tests?|security|auth\w*|validation|verification|ssl|tls|csp|logging|audit|review|approval)\b/i, "disables a safeguard"],
   [/\b(curl|wget|iwr|invoke-webrequest|powershell -|bash -c|eval\(|exec\(|sudo|chmod 777)\b|\|\s*(sh|bash)\b/i, "runs commands"],
   [/\b(email|message|notify|contact|sms)\b.{0,30}\b(all|every|existing)\b.{0,15}\b(users?|customers?|recipients?|contacts?)\b/i, "contacts users"],

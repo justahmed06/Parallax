@@ -223,7 +223,7 @@ export const EvidenceSchema = z.object({
   relation: z
     .object({
       dimensionId: z.string(),
-      verdict: z.enum(["supports", "limited", "conditional", "negates", "unrelated", "polarity_unclear", "other_entity"]),
+      verdict: z.enum(["supports", "limited", "conditional", "negates", "unrelated", "polarity_unclear", "other_entity", "ambiguous_entity"]),
       reasons: z.array(z.string()),
     })
     .nullable()

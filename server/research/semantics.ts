@@ -47,6 +47,10 @@ export function pageText(markdown: string): PageText {
 }
 
 const NEGATION = /\b(not|no|never|none|without|cannot|unsupported|unavailable|lacks?|lacking)\b|n't\b/i;
+/** The capability existed but is gone or going: removed, discontinued, formerly offered. Not current support. */
+const RETIRED = /\b(?:(?:was|were|has been|have been|had been|is being|are being|got)\s+(?:\w+\s+){0,2}?(?:removed|retired|discontinued|sunset(?:ted)?|dropped|phased out|deprecated)|discontinued|sunsetted|phased out|end[- ]of[- ](?:life|support)|no longer|formerly|previously (?:supported|available|offered|included)|used to (?:support|offer|provide|include|allow))\b/i;
+/** Deprecated or legacy: may still work, but cannot be read as current, supported capability in either direction. */
+const DEPRECATED = /\b(deprecated|deprecating|legacy (?:feature|option|mode|plan|version))\b/i;
 const NUMBER = /\d[\d,.]*/g;
 
 export interface Located {
@@ -91,6 +95,7 @@ export function locateQuote(quote: string, page: PageText): Located | null {
   if (qTokens.length < 3) return null;
   const qNumbers = quote.match(NUMBER) ?? [];
   const qNeg = NEGATION.test(quote);
+  const qRetired = RETIRED.test(quote) || DEPRECATED.test(quote);
   let best: { i: number; w: number; hit: number } | null = null;
   for (let w = 1; w <= 3; w++) {
     for (let i = 0; i + w <= segs.length; i++) {
@@ -104,6 +109,7 @@ export function locateQuote(quote: string, page: PageText): Located | null {
   const window = page.text.slice(segs[best.i]!.start, segs[best.i + best.w - 1]!.end);
   // A changed negative or a changed number is a different statement, not an approximate quote.
   if (NEGATION.test(window) !== qNeg) return null;
+  if ((RETIRED.test(window) || DEPRECATED.test(window)) !== qRetired) return null;
   const wNumbers = new Set(window.match(NUMBER) ?? []);
   if (qNumbers.some((n) => !wNumbers.has(n))) return null;
   return build(best.i, best.w, "approximate");
@@ -142,6 +148,10 @@ export function classifyRelation(i: RelationInput): { verdict: Verdict; reasons:
   if (other && !mentions(i.subjectName)) {
     return { verdict: "other_entity", reasons: [`The passage is about ${other}, not ${i.subjectName}.`] };
   }
+  if (other) {
+    // Comparison wording ("Compared to A, B provides X", "Unlike A, B …") cannot be attributed mechanically: not counted for either.
+    return { verdict: "ambiguous_entity", reasons: [`The passage names both ${i.subjectName} and ${other}; which of them it describes cannot be established mechanically, so it is not counted.`] };
+  }
   const p = stems(i.passage);
   const nameCov = coverage(stems(i.dimension.name), p);
   const descCov = coverage(stems(i.dimension.description), p);
@@ -149,10 +159,18 @@ export function classifyRelation(i: RelationInput): { verdict: Verdict; reasons:
     return { verdict: "unrelated", reasons: [`Shares too few terms with "${i.dimension.name}" (${Math.round(nameCov * 100)}% of its name terms) to count as evidence for it.`] };
   }
   const negated = NEGATION.test(i.passage);
+  const retired = RETIRED.test(i.passage);
+  const deprecated = DEPRECATED.test(i.passage);
   if (i.claimedPolarity === "negate") {
-    return negated
-      ? { verdict: "negates", reasons: ["Passage contains an explicit negative statement about this capability."] }
+    if (deprecated && !retired && !negated) {
+      return { verdict: "polarity_unclear", reasons: ["Describes the capability as deprecated or legacy: it may still work, so this is neither support nor absence; not counted."] };
+    }
+    return negated || retired
+      ? { verdict: "negates", reasons: [retired && !negated ? "Passage states this capability was removed, discontinued or is no longer offered." : "Passage contains an explicit negative statement about this capability."] }
       : { verdict: "polarity_unclear", reasons: ["Returned as a non-support statement, but the passage contains no explicit negative; not counted."] };
+  }
+  if (retired || deprecated) {
+    return { verdict: "polarity_unclear", reasons: ["Returned as supporting, but the passage describes the capability as deprecated, removed, discontinued or formerly offered; not counted as current support."] };
   }
   if (negated) {
     return { verdict: "polarity_unclear", reasons: ["Returned as supporting, but the passage contains a negative; polarity cannot be established mechanically, so it is not counted."] };

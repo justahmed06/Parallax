@@ -10,6 +10,7 @@ const RELATION_LABEL: Record<string, string> = {
   unrelated: "Not about the capability",
   polarity_unclear: "Polarity unclear — not counted",
   other_entity: "About another entity — not counted",
+  ambiguous_entity: "Names several products — not counted",
 };
 
 function Row({ k, v }: { k: string; v: React.ReactNode }) {

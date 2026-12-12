@@ -20,7 +20,7 @@ without additional access controls.
 | Path traversal | Run IDs must match `^run_[a-f0-9]{16}$` before any filesystem access | `server/store.ts` |
 | Unauthorized external actions | Parallax never modifies repositories or invokes coding agents. Exports are files that you download | — |
 | Approval of content the owner did not see | Approval must carry the SHA-256 hash of the effective scope the reviewer was shown (409 if it changed). The approval stores an immutable snapshot; packs are built only from it, and only while the current scope still hashes to the same value (403 otherwise). Legacy approvals without a snapshot are not exportable. Updates to a run are serialized per run with revision checks | `server/execution/scope.ts`, `server/execution/packs.ts`, `RunStore.update` |
-| Generated directives exceeding product scope | Provider-generated action lines are screened for secrets, deploy/push/publish, destructive data operations, disabling safeguards, commands, contacting users, billing, data transfer, links and instruction overrides. Flagged lines are excluded from the authorized scope unless the owner authorizes each one; packs separate authorized scope, untrusted research and excluded proposals with explicit markers and add fixed downstream constraints. Screening is a tripwire, not a guarantee | `screenDirective`, `packToMarkdown` |
+| Generated directives exceeding product scope | Every action-bearing line is shown to the owner with its origin before approval, and approval binds that exact scope. As a backstop, provider-generated lines are screened by keyword heuristics (secrets and credential names, deploy/push/publish including package-manager publish, merging to protected branches or skipping review, destructive database operations, deleting stored records, disabling safeguards, commands, contacting users, billing, data transfer, links, instruction overrides). A flagged line is excluded from the authorized scope unless the owner authorizes it individually. Packs separate authorized scope, untrusted research and excluded proposals with explicit markers and carry fixed downstream constraints. **Screening is heuristic: it can miss paraphrased or novel phrasing and can flag harmless lines; the owner's review of the displayed scope is the control** (see known limitations) | `screenDirective`, `packToMarkdown` |
 | Corrupted or partial records | Reads are schema-validated; a malformed record is reported as unreadable (422) without hiding others. Runs left in progress by a crashed server are marked interrupted at startup and never resumed. Genesis records are backed up byte-for-byte before their first modification | `server/store.ts` |
 | Fabricated evidence | Matrix statuses require a quote located in the retrieved page. Invalid evidence IDs are removed. Provider-returned URLs are marked `provider_attributed`, not verified. Mock fixtures exist only under `tests/` and are labelled synthetic | `investigate.ts`, `verify.ts` |
 
@@ -38,6 +38,15 @@ zero retention (available only for Search) and makes no deletion guarantee. Lega
 reported as "egress setting not recorded". The egress behaviour is covered by tests that capture every outbound request body.
 
 ## Out of scope / known limitations
+
+- **Directive screening is a heuristic tripwire, not a guarantee.** It matches English keyword patterns. It does not understand
+  intent, so paraphrases ("make the package available on the registry"), other languages, obfuscation or new tooling names can pass
+  unflagged, and ordinary lines that use the same words can be flagged. An unflagged line is not a vetted line: read every item in
+  "Scope you are approving" before approving, and supervise any downstream agent that receives a pack. Changing the patterns can
+  change which lines are flagged and therefore the scope hash, so an existing approval may need re-review after an upgrade.
+- **Evidence classification is also heuristic.** Retired capabilities (removed, discontinued, formerly offered, deprecated) and passages
+  naming more than one known product are not counted as support. Wording outside these patterns can still be misread; every counted
+  cell links to its source passage for review.
 
 - No authentication or multi-user isolation. **Do not deploy publicly.** A public deployment would need, at minimum: authentication,
   per-user server-side budgets, rate limiting, and TLS.
