@@ -29,7 +29,17 @@ export class RunStore {
       const target = this.file(run.id);
       const tmp = `${target}.${process.pid}.tmp`;
       await writeFile(tmp, JSON.stringify(run, null, 2), "utf8");
-      await rename(tmp, target);
+      // Windows can briefly lock a file that is being read; retry the atomic rename.
+      for (let attempt = 0; ; attempt++) {
+        try {
+          await rename(tmp, target);
+          break;
+        } catch (err) {
+          const code = (err as NodeJS.ErrnoException).code;
+          if (attempt >= 8 || (code !== "EPERM" && code !== "EBUSY" && code !== "EACCES")) throw err;
+          await new Promise((r) => setTimeout(r, 25 * (attempt + 1)));
+        }
+      }
     });
     this.writes.set(run.id, next.catch(() => undefined));
     return next;
@@ -37,11 +47,15 @@ export class RunStore {
 
   async get(id: string): Promise<Run | null> {
     if (!isRunId(id)) return null;
-    try {
-      return JSON.parse(await readFile(this.file(id), "utf8")) as Run;
-    } catch {
-      return null;
+    for (let attempt = 0; attempt < 4; attempt++) {
+      try {
+        return JSON.parse(await readFile(this.file(id), "utf8")) as Run;
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code === "ENOENT") return null;
+        await new Promise((r) => setTimeout(r, 25 * (attempt + 1)));
+      }
     }
+    return null;
   }
 
   async list(): Promise<RunSummary[]> {

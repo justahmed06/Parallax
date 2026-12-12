@@ -20,7 +20,7 @@ const H = { "X-Parallax-Client": "web", Host: "localhost:8787" };
 const body = { name: "Acme Certify", repoUrl: "https://github.com/acme/certify", description: "Certificates." };
 
 async function waitDone(a: ReturnType<typeof app>, id: string): Promise<Run> {
-  for (let i = 0; i < 200; i++) {
+  for (let i = 0; i < 750; i++) {
     const r = await request(a).get(`/api/runs/${id}`).set(H);
     if (!["queued", "running"].includes(r.body.status)) return r.body as Run;
     await new Promise((res) => setTimeout(res, 20));
@@ -102,7 +102,7 @@ describe("human review and execution packs", () => {
     // Rejection removes it from exports
     await request(a).post(`/api/runs/${run.id}/recommendations/${rec.id}/review`).set(H).send({ status: "rejected" });
     expect((await request(a).get(`/api/runs/${run.id}/packs`).set(H)).status).toBe(404);
-  });
+  }, 30_000);
 
   it("allows editing the product profile as user statements", async () => {
     const a = app();
@@ -111,5 +111,5 @@ describe("human review and execution packs", () => {
     const r = await request(a).patch(`/api/runs/${run.id}/profile`).set(H).send({ audience: "Schools and training providers" });
     expect(r.status).toBe(200);
     expect(r.body.profile.audience[0]).toMatchObject({ text: "Schools and training providers", origin: "user" });
-  });
+  }, 30_000);
 });
