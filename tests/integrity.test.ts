@@ -8,7 +8,8 @@ import { evidenceProfile } from "../server/decisions/recommend.js";
 import { computeScore, confidenceFrom, priorityOf } from "../server/decisions/scoring.js";
 import { EvidenceRegistry } from "../server/research/evidence.js";
 import { capabilityKey, cellFromQuotes, extractionSchema } from "../server/research/investigate.js";
-import { classifyRelation, locateQuote, pageText } from "../server/research/semantics.js";
+import { checkComponents, classifyRelation, locateQuote, pageText, statementType, statusFromVerdicts, partialBasis } from "../server/research/semantics.js";
+import { entityOwners, isIndependentSource, ownerOf, roleFor } from "../server/research/provenance.js";
 import { ABSENCE_ASSERTION, HEDGED, aggregateRetrieval, assessFinding, bestPassage, checkClauses } from "../server/research/verify.js";
 
 const page = [
@@ -89,14 +90,17 @@ describe("OMEGA-01 evidence semantics", () => {
     expect(locateQuote("Each batch takes up to 4000 participants per upload session", p)).toBeNull();
   });
   it("stores the page's own passage, never the extractor's paraphrase, for approximate matches", () => {
-    const c = cell(dim("D4", "Batch generation", "Generate many certificates at once for participants"), ["Each batch can take up to 400 participants"]);
+    // (Final Strike) A sentence about batch size does not establish "Batch generation": every material component must be supported.
+    expect(cell(dim("D4", "Batch generation", "Generate many certificates at once for participants"), ["Each batch takes up to 400 participants."]).cell.status).toBe("unknown");
+    const c = cell(dim("D4", "Batch participants", "How many participants a batch accepts"), ["Each batch can take up to 400 participants"]);
     expect(c.added[0]?.match).toBe("approximate");
     expect(c.added[0]?.passage).toBe("Each batch takes up to 400 participants.");
     expect(c.added[0]?.extractorText).toBe("Each batch can take up to 400 participants");
   });
   it("numeric limits produce partial support; quantitative capabilities need a quantity", () => {
-    const batch = dim("D4", "Batch generation", "Generate many certificates at once for participants");
+    const batch = dim("D4", "Batch participants", "How many participants a batch accepts");
     expect(cell(batch, ["Each batch takes up to 400 participants."]).cell.status).toBe("partial");
+    expect(cell(batch, ["Each batch takes up to 400 participants."]).cell.partialBasis).toBe("limited");
     const capacity = dim("D5", "Batch capacity", "Maximum participants per batch");
     expect(cell(capacity, ["Each batch takes up to 400 participants."]).cell.status).toBe("partial");
   });
@@ -307,8 +311,9 @@ describe("OMEGA-02 clause-level finding assessment", () => {
   it("many excerpts from one publisher are reported as one source", () => {
     const reg = new EvidenceRegistry([e1, e2]);
     const r = assessFinding(finding("Acme generates certificates from a CSV roster and sends each certificate by Gmail.", ["E01", "E02"]), { run: miniRun([e1, e2]), registry: reg });
-    expect(r.assessment?.independentPublishers).toBe(1);
-    expect(r.detail).toMatch(/1 distinct publisher/);
+    // (Final Strike) The field counts INDEPENDENT owners; the product's own README excerpts are one owner and none are independent.
+    expect(r.assessment?.independentPublishers).toBe(0);
+    expect(r.detail).toMatch(/1 distinct owner\(s\), 0 independent/);
   });
   it("aggregates independent retrievals without depending on order", () => {
     const o1 = { url: "https://b.example/", status: "unsupported" as const, support: 0.1, evidenceId: null, cached: false };
@@ -344,5 +349,205 @@ describe("independent-retrieval passage matching", () => {
     const r = bestPassage("Recipients from a spreadsheet each get their certificate emailed as a PDF attachment", p);
     expect(r.support).toBeGreaterThanOrEqual(0.5);
     expect(r.passage).toContain("spreadsheet");
+  });
+});
+
+/* ================================================================================================================================
+ * Final Strike (Codex audit of f0791cb): compound capabilities, statement types and publisher ownership.
+ * Passages E35 and E30 are quoted verbatim from run 4 (run_7b122e02041023f9) as replayed fixtures; this is not a new live run.
+ * ============================================================================================================================== */
+const RUN4 = {
+  D1: dim("D1", "Roster import and data mapping", "Products should accept recipient data in batches and map roster fields reliably to certificate and email content."),
+  D3: dim("D3", "PDF generation and attachment", "The workflow should generate an individual PDF for each recipient and associate it with the correct email."),
+  D4: dim("D4", "Email personalization and Gmail delivery", "Products should support personalized email content and deliver each certificate through Gmail or another configured sender."),
+  D5: dim("D5", "Pre-send review and testing", "Users need a way to check certificate and message output, and test delivery before sending a full batch."),
+  D6: dim("D6", "Delivery tracking and recovery", "Batch workflows should report per-recipient delivery outcomes and support retrying or resuming after interruptions."),
+};
+const E35 = "Write the email once, select your recipients, and CertSeal sends each person a personalized email with a link to their own certificate.";
+const E30 = "**Send a test to yourself first.** One message confirms the subject line, body text and attachment name render the way you expect before several hundred people receive them.";
+const relOf = (passage: string, d: ReturnType<typeof dim>, subject: string, others: string[] = []) =>
+  classifyRelation({ passage, dimension: d, subjectName: subject, otherEntityNames: others, claimedPolarity: "support" });
+const cellOf = (passage: string, d: ReturnType<typeof dim>, subject: string, sourceType: "competitor_site" | "repository" = "competitor_site") =>
+  cellFromQuotes({ entityId: "C1", dimension: d, page: passage, supporting: [passage], negating: [], sourceType, subjectName: subject, otherEntityNames: [], addEvidence: () => `E${++n}` }).cell;
+
+describe("compound capabilities need every material component", () => {
+  it("run 4 E35: generic personalized email does not establish Gmail delivery", () => {
+    const r = relOf(E35, RUN4.D4, "Certseal", ["MailMyCertificate", "SimpleCert", "Automation Desk"]);
+    expect(r.verdict).toBe("incomplete");
+    expect(r.reasons[0]).toMatch(/"Gmail delivery" is not established/);
+    const c = cellOf(E35, RUN4.D4, "Certseal");
+    expect(c.status).toBe("partial");
+    expect(c.partialBasis).toBe("incomplete_evidence");
+  });
+  it.each([
+    ["Notifications are posted to your team channel whenever a build fails.", dim("D1", "Slack notifications", "Notify a team in Slack"), "Slack"],
+    ["Syncs your calendar automatically every few minutes.", dim("D2", "Outlook calendar sync", "Keep an Outlook calendar in sync"), "Outlook"],
+    ["Export every invoice as a spreadsheet in one click.", dim("D3", "Invoice export to QuickBooks and Xero", "Push invoices to accounting software"), "QuickBooks"],
+    ["Sign in with your company account.", dim("D4", "SAML single sign-on", "Enterprise SSO via SAML"), "SAML"],
+  ])("equivalent: '%s' does not establish the named platform", (passage, d) => {
+    expect(["incomplete", "unrelated"]).toContain(relOf(passage, d, "Acme").verdict);
+    expect(["unknown", "partial"]).toContain(cellOf(passage, d, "Acme").status);
+    expect(["confirmed", "claimed"]).not.toContain(cellOf(passage, d, "Acme").status);
+  });
+  it("a passage establishing no component is not counted at all", () => {
+    expect(relOf("Track email delivery and store certificates.", dim("D9", "Roster import and data mapping", "Products should accept recipient data in batches and map roster fields"), "SimpleCert").verdict).toBe("unrelated");
+  });
+  it("component splitting and named-platform detection", () => {
+    const c = checkComponents("Email personalization and Gmail delivery", E35);
+    expect(c.components.map((x) => [x.text, x.met])).toEqual([["Email personalization", true], ["Gmail delivery", false]]);
+    expect(c.components[1]!.missing).toContain("gmail");
+    // Title Case names do not turn every word into a required proper noun.
+    expect(checkComponents("Bulk Email Delivery", "Send certificates by email to every recipient in bulk.").met).toBe(1);
+  });
+});
+
+describe("advice and instructions are not dedicated features", () => {
+  it("run 4 E30: advice to send yourself a test does not establish a test-send feature", () => {
+    const r = relOf(E30, RUN4.D5, "MailMyCertificate", ["Certseal", "SimpleCert", "Automation Desk"]);
+    expect(r.verdict).toBe("recommendation");
+    expect(r.statement).toBe("recommendation");
+    expect(cellOf(E30, RUN4.D5, "MailMyCertificate").status).toBe("unknown");
+  });
+  it.each([
+    ["We recommend exporting a backup before every import.", dim("D1", "Automatic backups", "Back up data automatically")],
+    ["Make sure you preview each invoice before sending it.", dim("D2", "Invoice preview", "Preview invoices before sending")],
+    ["Try a small batch first to check the results.", dim("D3", "Batch testing", "Test a batch before full sending")],
+    ["Tip: check your spam folder after sending a test campaign.", dim("D4", "Spam testing", "Test deliverability before sending")],
+  ])("equivalent advice '%s' is not counted", (passage, d) => {
+    expect(relOf(passage, d, "Acme").verdict).toBe("recommendation");
+    expect(cellOf(passage, d, "Acme").status).toBe("unknown");
+  });
+  it("a usage instruction yields partial support at most", () => {
+    const d = dim("D1", "Template import", "Import certificate templates");
+    expect(relOf("Import a PNG template and roster.", d, "Automation Desk").verdict).toBe("instruction");
+    const c = cellOf("**Import** a PNG template and roster.", d, "Automation Desk", "repository");
+    expect(c.status).toBe("partial");
+    expect(c.partialBasis).toBe("incomplete_evidence");
+  });
+  it("statement types", () => {
+    expect(statementType(E30, "MailMyCertificate")).toBe("recommendation");
+    expect(statementType("Import a PNG template and roster.", "Automation Desk")).toBe("instruction");
+    expect(statementType(E35, "Certseal")).toBe("description"); // names the product doing the work
+    expect(statementType("**Send** simulates delivery locally or sends through a verified Gmail account.", "Automation Desk")).toBe("description");
+    expect(statementType("Email delivery is built in, with open tracking for every recipient.", "CertoMatic")).toBe("description");
+  });
+});
+
+describe("positive controls: genuinely supported capabilities remain recognized", () => {
+  it.each([
+    ["Every certificate is sent from your own Gmail account with a personalized email for each recipient.", RUN4.D4, "claimed"],
+    ["The app generates a PDF certificate for each recipient and attaches it to their email.", RUN4.D3, "claimed"],
+    ["A Send test button delivers one message to your own address, and every email can be reviewed before sending.", RUN4.D5, "claimed"],
+    ["Each recipient's delivery status is tracked, and failed messages can be retried individually.", RUN4.D6, "claimed"],
+  ])("'%s' supports the whole capability", (passage, d, status) => {
+    expect(relOf(passage, d, "Acme").verdict).toBe("supports");
+    expect(cellOf(passage, d, "Acme").status).toBe(status);
+  });
+  it("synonyms of a component count (run-4 E14/E15/E26: a recipient list matched to the template covers roster import and data mapping)", () => {
+    const e15 = "Upload a recipient list and match the data to your Certificate Template, and instantly send your certificates via a customized email.";
+    expect(checkComponents(RUN4.D1.name, e15).met).toBe(2); // every component recognized through synonyms
+    expect(relOf(e15, RUN4.D1, "SimpleCert").verdict).toBe("instruction"); // ...but phrased as a usage instruction: partial
+    expect(relOf("The app imports your recipient list and maps the data in each column to a certificate field.", RUN4.D1, "Acme").verdict).toBe("supports");
+    // ...while a passage that only imports data still lacks the mapping component (run-4 E14/E26): partial, not unrelated.
+    expect(relOf("Upload recipient data, or configure API integrations to import data automatically.", RUN4.D1, "SimpleCert").verdict).toBe("incomplete");
+    expect(relOf("Upload your template, import participant data, place fields, and generate all PDFs in your browser.", RUN4.D1, "MailMyCertificate").verdict).toBe("incomplete");
+  });
+  it("repository documentation stays 'confirmed' and is classified as documented, not observed", () => {
+    let cls = "";
+    const c = cellFromQuotes({
+      entityId: "product", dimension: RUN4.D3, page: "Each certificate is generated as a PDF and attached to the recipient's email.", sourceType: "repository",
+      supporting: ["Each certificate is generated as a PDF and attached to the recipient's email."], negating: [], subjectName: "Acme",
+      addEvidence: (_l, _r, classification) => { cls = classification; return `E${++n}`; },
+    }).cell;
+    expect(c.status).toBe("confirmed");
+    expect(cls).toBe("documented");
+  });
+  it("cell status rules: incomplete evidence never yields confirmed/claimed; a full passage wins", () => {
+    expect(statusFromVerdicts(["incomplete"], true)).toBe("partial");
+    expect(statusFromVerdicts(["instruction"], false)).toBe("partial");
+    expect(statusFromVerdicts(["incomplete", "supports"], false)).toBe("claimed");
+    expect(statusFromVerdicts(["recommendation"], false)).toBe("unknown");
+    expect(partialBasis(["incomplete", "instruction"])).toBe("incomplete_evidence");
+    expect(partialBasis(["limited", "incomplete"])).toBe("limited");
+  });
+});
+
+describe("downstream: findings and confidence use the corrected classification", () => {
+  const withRel = (e: Evidence, verdict: NonNullable<Evidence["relation"]>["verdict"]) => ({ ...e, relation: { dimensionId: "D1", verdict, reasons: [] } });
+  it("a finding resting only on advice or partial passages is at most partially supported", () => {
+    const a = withRel(ev("E10", "Send a test to yourself first before the batch goes out.", { subject: "Rival", publisher: "rival.example", url: "https://rival.example/x" }), "recommendation");
+    const reg = new EvidenceRegistry([a]);
+    const r = assessFinding(finding("Rival lets you send a test to yourself before the batch goes out.", ["E10"], "competitor_advantage"), { run: miniRun([a]), registry: reg });
+    expect(r.status).not.toBe("supported");
+  });
+  it("a passage about another or several products cannot support a finding", () => {
+    const a = withRel(ev("E11", "Compared to Acme, Rival offers bulk email delivery.", { subject: "Acme" }), "ambiguous_entity");
+    const reg = new EvidenceRegistry([a]);
+    expect(assessFinding(finding("Acme offers bulk email delivery.", ["E11"]), { run: miniRun([a]), registry: reg }).status).toBe("unsupported");
+  });
+  it("confidence: partial-only evidence is low; uncounted passages do not ground anything", () => {
+    const p1 = withRel(ev("E12", "Import a PNG template.", { url: "https://github.com/acme/app", publisher: "github.com/acme", sourceRole: "self_documentation" }), "instruction");
+    const p2 = withRel(ev("E13", "Send a test to yourself first.", { url: "https://rival.example/a", publisher: "rival.example" }), "recommendation");
+    const reg = new EvidenceRegistry([p1, p2]);
+    const prof = evidenceProfile({ registry: reg, run: miniRun([p1, p2]) }, ["E12", "E13"]);
+    expect(prof.grounded).toBe(1);
+    expect(prof.partialOnly).toBe(true);
+    expect(confidenceFrom(prof).confidence).toBe("low");
+  });
+});
+
+describe("publisher independence is decided by ownership", () => {
+  it("a GitHub repository, its raw files, gists and its Pages site are one owner", () => {
+    const keys = [
+      "https://github.com/justahmed06/automation-desk", "https://raw.githubusercontent.com/justahmed06/automation-desk/HEAD/README.md",
+      "https://justahmed06.github.io/automation-desk/", "https://gist.github.com/justahmed06/abc",
+    ].map((u) => ownerOf(u));
+    expect(new Set(keys.map((k) => k!.key))).toEqual(new Set(["github:justahmed06"]));
+    expect(keys.every((k) => k!.known)).toBe(true);
+    expect(ownerOf("https://gitlab.com/acme/app")!.key).toBe(ownerOf("https://acme.gitlab.io/app")!.key);
+    expect(ownerOf("https://github.com/other/app")!.key).not.toBe("github:justahmed06");
+  });
+  it("documentation subdomains share the vendor's owner; shared hosts have unknown ownership", () => {
+    expect(ownerOf("https://docs.acme.com/guide")!.key).toBe(ownerOf("https://www.acme.com/")!.key);
+    for (const u of ["https://acme-docs.netlify.app/", "https://medium.com/@someone/review", "https://acme.readthedocs.io/en/latest/", "https://dev.to/someone/post"]) {
+      expect(ownerOf(u)!.known).toBe(false);
+    }
+  });
+  it("the product's repository and Pages site are not independent corroboration of each other", () => {
+    const repo = ev("E20", "Automation Desk generates personalized PDF certificates and sends them through Gmail.", { url: "https://raw.githubusercontent.com/justahmed06/automation-desk/HEAD/README.md", publisher: "github.com/justahmed06", sourceRole: "self_documentation", subject: "Automation Desk" });
+    const site = ev("E21", "Generate personalized PDF certificates and send them through Gmail.", { url: "https://justahmed06.github.io/automation-desk/", publisher: "justahmed06.github.io", sourceRole: "vendor_marketing", subject: "Automation Desk" });
+    const run = { ...miniRun([repo, site]), input: { name: "Automation Desk", websiteUrl: "https://justahmed06.github.io/automation-desk/", repoUrl: "https://github.com/justahmed06/automation-desk" } } as unknown as Run;
+    const prof = evidenceProfile({ registry: new EvidenceRegistry([repo, site]), run }, ["E20", "E21"]);
+    expect(prof.publishers).toBe(1);
+    expect(prof.independentPublishers).toBe(0);
+    expect(confidenceFrom(prof).confidence).not.toBe("high");
+    // Even mislabelled as independent coverage, a source owned by the subject earns no independence.
+    const mislabelled = { ...site, id: "E22", sourceRole: "independent_coverage" as const };
+    const prof2 = evidenceProfile({ registry: new EvidenceRegistry([repo, mislabelled]), run: { ...run, evidence: [repo, mislabelled] } as Run }, ["E20", "E22"]);
+    expect(prof2.independentPublishers).toBe(0);
+    // Role attribution also uses ownership: the Pages site is the subject's own material.
+    expect(roleFor("https://justahmed06.github.io/automation-desk/", "https://github.com/justahmed06/automation-desk", [])).toBe("vendor_marketing");
+  });
+  it("genuinely independent publishers still count; unknown or name-linked owners do not", () => {
+    const owners = entityOwners([{ name: "Automation Desk", urls: ["https://github.com/justahmed06/automation-desk", "https://justahmed06.github.io/automation-desk/"] }, { name: "Certseal", urls: ["https://certseal.com/"] }]);
+    expect(isIndependentSource("https://www.techradar.com/best/certificate-software", owners)).toBe(true);
+    expect(isIndependentSource("https://www.reddit.com/r/teachers/comments/x", owners)).toBe(true);
+    expect(isIndependentSource("https://justahmed06.github.io/other-project/", owners)).toBe(false);
+    expect(isIndependentSource("https://automationdesk-blog.com/review", owners)).toBe(false);
+    expect(isIndependentSource("https://blog.certseal.com/vs", owners)).toBe(false);
+    expect(isIndependentSource("https://someone.medium.com/review", owners)).toBe(false);
+    expect(isIndependentSource("https://cert-tools.netlify.app/", owners)).toBe(false);
+    const indep = ev("E30", "Automation Desk generates PDF certificates and sends them through Gmail.", { url: "https://www.techradar.com/x", publisher: "techradar.com", sourceRole: "independent_coverage", subject: "Automation Desk" });
+    const repo = ev("E31", "Automation Desk generates PDF certificates and sends them through Gmail.", { url: "https://github.com/justahmed06/automation-desk", publisher: "github.com/justahmed06", sourceRole: "self_documentation", subject: "Automation Desk" });
+    const run = { ...miniRun([indep, repo]), input: { name: "Automation Desk", repoUrl: "https://github.com/justahmed06/automation-desk" } } as unknown as Run;
+    const prof = evidenceProfile({ registry: new EvidenceRegistry([indep, repo]), run }, ["E30", "E31"]);
+    expect(prof.publishers).toBe(2);
+    expect(prof.independentPublishers).toBe(1);
+    expect(confidenceFrom(prof).confidence).toBe("high");
+  });
+  it("source URLs and retrieval provenance are preserved on evidence", () => {
+    const e = ev("E40", "x", { url: "https://justahmed06.github.io/automation-desk/", publisher: "justahmed06.github.io", retrievedAt: "2026-12-12T00:00:00Z" });
+    expect(e.url).toBe("https://justahmed06.github.io/automation-desk/");
+    expect(e.publisher).toBe("justahmed06.github.io");
   });
 });

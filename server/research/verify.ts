@@ -2,7 +2,7 @@ import type { Evidence, Finding, SourceRole, VerificationSummary } from "../../s
 import type { RunContext } from "./context.js";
 import { BudgetExceededError, CancelledError } from "./gateway.js";
 import type { InvestigationStats } from "./investigate.js";
-import { classificationForRole, pageRecord, publisherOf, redactDiagnostic, retrievalProblem, roleFor, roleLimitation, type PageRecord } from "./provenance.js";
+import { classificationForRole, isIndependentSource, ownerKey, pageRecord, publisherOf, redactDiagnostic, retrievalProblem, roleFor, roleLimitation, runOwners, type PageRecord } from "./provenance.js";
 import { pageText } from "./semantics.js";
 import { cleanText, contentTokens, normalizeForMatch, normalizeName, termSupport } from "./text.js";
 import { scrapePage } from "./understand.js";
@@ -76,7 +76,8 @@ export function assessFinding(
   ctx: Pick<RunContext, "run" | "registry">,
 ): Finding["verification"] & { classification: Finding["classification"]; assessment?: Finding["assessment"] } {
   const cited = finding.evidenceIds.map((id) => ctx.registry.get(id)).filter((e): e is Evidence => !!e);
-  const grounded = cited.filter((e) => GROUNDED.has(e.grounding));
+  // A passage classified as being about another (or more than one) product cannot support a statement about this one.
+  const grounded = cited.filter((e) => GROUNDED.has(e.grounding) && !(e.relation && (e.relation.verdict === "other_entity" || e.relation.verdict === "ambiguous_entity")));
   const providerOnly = cited.filter((e) => e.grounding === "provider_attributed");
 
   const { run } = ctx;
@@ -90,13 +91,14 @@ export function assessFinding(
       .sort((a, b) => b.s - a.s)[0]?.d;
     if (entity && dim) {
       const cell = run.matrix.find((m) => m.entityId === entity.id && m.dimensionId === dim.id);
-      if (cell && ["confirmed", "claimed", "partial", "conditional"].includes(cell.status)) {
+      const evidenceGap = cell?.status === "partial" && cell.partialBasis === "incomplete_evidence";
+      if (cell && !evidenceGap && ["confirmed", "claimed", "partial", "conditional"].includes(cell.status)) {
         return { status: "contradicted", method: "Matrix cross-check", detail: `Asserts a gap in "${dim.name}" for ${entity.name}, but evidence ${cell.evidenceIds.join(", ")} shows it ${cell.status}.`, classification: "contradictory" };
       }
       if (cell?.status === "disputed") {
         return { status: "partially_supported", method: "Matrix cross-check", detail: `Asserts a gap in "${dim.name}" for ${entity.name}; the source both describes and denies it (${cell.evidenceIds.join(", ")}).`, classification: "contradictory" };
       }
-      if (cell && cell.status === "unknown") {
+      if (cell && (cell.status === "unknown" || evidenceGap)) {
         return { status: "unsupported", method: "Matrix cross-check", detail: `Asserts absence of "${dim.name}" for ${entity.name}, but evidence is only missing — missing evidence is not proof of absence.`, classification: "assumption" };
       }
     }
@@ -105,7 +107,9 @@ export function assessFinding(
   if (grounded.length) {
     const clauses = checkClauses(finding.statement, grounded.map((e) => ({ id: e.id, passage: e.passage })));
     const used = grounded.filter((e) => clauses.some((c) => c.evidenceId === e.id && c.status !== "unsupported"));
-    const publishers = new Set(used.map((e) => e.publisher ?? publisherOf(e.url) ?? e.id));
+    const publishers = new Set(used.map((e) => ownerKey(e.url) ?? e.id));
+    const owners = runOwners(run);
+    const independent = new Set(used.filter((e) => (roleOf(e) === "independent_coverage" || roleOf(e) === "user_review") && isIndependentSource(e.url, owners)).map((e) => ownerKey(e.url)!));
     const roles = [...new Set(used.map(roleOf))].sort();
     const subjects = new Set(used.map((e) => e.subject));
     const limitations: string[] = [];
@@ -122,18 +126,22 @@ export function assessFinding(
       status = "partially_supported";
       limitations.push(`A comparative claim, but the supporting evidence describes only ${[...subjects][0] ?? "one side"}.`);
     }
-    if (publishers.size === 1 && used.length > 1) limitations.push("All supporting excerpts come from one publisher: one source, not independent corroboration.");
+    if (status === "supported" && used.every((e) => !!e.relation && ["incomplete", "instruction", "recommendation"].includes(e.relation.verdict))) {
+      status = "partially_supported";
+      limitations.push("The supporting passages are usage instructions, advice or cover only part of a capability; they do not establish a dedicated feature.");
+    }
+    if (publishers.size === 1 && used.length > 1) limitations.push("All supporting excerpts come from one owner: one source, not independent corroboration.");
     const selfOnly = used.length > 0 && used.every((e) => SELF_PUBLISHED.has(roleOf(e)));
     if (selfOnly) limitations.push("Supported only by self-published material (documentation or marketing); not independently tested.");
     const userOnly = used.length > 0 && used.every((e) => roleOf(e) === "user_input");
     const ok = clauses.filter((c) => c.status === "supported").length;
-    const detail = `${ok}/${clauses.length} clause(s) supported by a single cited passage; ${publishers.size} distinct publisher(s). ${limitations.join(" ")}`.trim();
+    const detail = `${ok}/${clauses.length} clause(s) supported by a single cited passage; ${publishers.size} distinct owner(s), ${independent.size} independent. ${limitations.join(" ")}`.trim();
     return {
       status,
       method: "Clause-level check against individual cited passages",
       detail: status === "unsupported" ? `Cited evidence does not support the claim's clauses. ${detail}` : detail,
       classification: status === "unsupported" ? "assumption" : userOnly ? "user_provided" : selfOnly && used.every((e) => roleOf(e) !== "self_documentation") ? "vendor_claim" : "inference",
-      assessment: { clauses, independentPublishers: publishers.size, sourceRoles: roles, limitations },
+      assessment: { clauses, independentPublishers: independent.size, sourceRoles: roles, limitations },
     };
   }
   if (providerOnly.length) {
@@ -260,7 +268,7 @@ export async function verify(ctx: RunContext, stats: InvestigationStats): Promis
             retrievedAt: page.retrievedAt, passage: best.passage,
             subject: mentioned.length === 1 ? mentioned[0]! : "Market (no single subject)",
             subjectKind: mentioned.length === 1 ? (mentioned[0] === run.input.name ? "product" : "competitor") : "market",
-            retrievalStatus: "retrieved", grounding: "verbatim", classification: cls === "user_provided" ? "observed" : cls,
+            retrievalStatus: "retrieved", grounding: "verbatim", classification: cls === "user_provided" ? "third_party_claim" : cls,
             sourceRole: role, publisher: publisherOf(url), requestedUrl: url, providerReportedUrl: page.providerReportedUrl, providerResponseId: page.responseId,
             contentHash: page.text.hash, contentLength: page.text.text.length, quoteMatch: "normalized", quoteLocation: null, context: null, extractorText: null,
             publishedAt: null, lastUpdatedAt: null, relation: null,

@@ -2,7 +2,7 @@ import express, { type NextFunction, type Request, type Response } from "express
 import { ProductInputSchema, ProfilePatchSchema, ReviewPatchSchema, type Run, type Statement } from "../shared/schemas.js";
 import { interpret } from "./compat.js";
 import { approvedPacks, buildPack, packToMarkdown, PackUnavailableError } from "./execution/packs.js";
-import { effectiveScope, scopeHash } from "./execution/scope.js";
+import { authorizedScope, authorizedScopeHash, effectiveScope, scopeHash, validateAdoption } from "./execution/scope.js";
 import { OlostepClient, OlostepError } from "./olostep/client.js";
 import { executeRun, newRun, type PipelineDeps } from "./research/pipeline.js";
 import { redactDiagnostic } from "./research/provenance.js";
@@ -237,7 +237,7 @@ export function createApi(deps: AppDeps) {
     if (active.has(id)) return void res.status(409).json({ error: "Wait for research to finish before reviewing.", code: "run_active" });
     const parsed = ReviewPatchSchema.safeParse(req.body);
     if (!parsed.success) return void res.status(400).json({ error: zodMessage(parsed.error) });
-    const { status, note, scopeHash: shown, authorizeFlagged } = parsed.data;
+    const { status, note, scopeHash: shown, adopt } = parsed.data;
     try {
       const { run, result } = await deps.store.update(id, (run) => {
         const rec = run.recommendations.find((r) => r.id === req.params.rid);
@@ -249,13 +249,17 @@ export function createApi(deps: AppDeps) {
           if (!shown) throw new StoreConflict("Approval must reference the scope you reviewed (scopeHash).", 400, "scope_required");
           if (shown !== current) throw new StoreConflict("The recommendation's effective scope changed since you reviewed it. Review the current scope and decide again.", 409, "scope_changed", { currentHash: current });
         }
-        const flaggedKeys = new Set(scope.items.filter((i) => i.flagged).map((i) => i.key));
-        const unknown = authorizeFlagged.filter((k) => !flaggedKeys.has(k));
-        if (unknown.length) throw new StoreConflict(`Not flagged items in this scope: ${unknown.join(", ")}.`, 400, "invalid_authorization");
+        // Proposal lines are authorized only by explicit adoption, and never for an investigation-only decision (OMEGA-06).
+        if (status !== "approved" && adopt.length) throw new StoreConflict("Lines can only be adopted when approving.", 400, "invalid_adoption");
+        const adoption = status === "approved" ? validateAdoption(scope, adopt) : null;
+        if (adoption) throw new StoreConflict(adoption.message, 400, adoption.code);
         const at = new Date().toISOString();
         const cleanNote = cleanText(note, 2_000);
+        const adopted = [...new Set(adopt)].sort();
         rec.review = { status, note: cleanNote, reviewedAt: status === "pending" ? null : at };
-        rec.approval = status === "approved" ? { scopeHash: current, approvedAt: at, note: cleanNote, authorizedFlagged: [...authorizeFlagged].sort(), scope } : null;
+        rec.approval = status === "approved"
+          ? { scopeHash: current, approvedAt: at, note: cleanNote, authorizedFlagged: [], adopted, authorizedScopeHash: authorizedScopeHash(authorizedScope(scope, adopted)), scope }
+          : null;
         rec.reviewHistory = [...(rec.reviewHistory ?? []), { status, note: cleanNote, at, scopeHash: status === "pending" ? null : current }];
         return rec;
       });
@@ -281,7 +285,7 @@ export function createApi(deps: AppDeps) {
     if (!run) return;
     const packs = approvedPacks(run);
     if (!packs.length) return void res.status(404).json({ error: "No currently valid approvals. Approve (or re-review) at least one recommendation in Decisions." });
-    send(res, req.query.format, `parallax-${run.id}-execution-packs`, { schema: "parallax.execution-pack-bundle/v2", runId: run.id, packs },
+    send(res, req.query.format, `parallax-${run.id}-execution-packs`, { schema: "parallax.execution-pack-bundle/v3", runId: run.id, packs },
       () => packs.map(packToMarkdown).join("\n---\n\n"));
   });
 

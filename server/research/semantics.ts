@@ -121,6 +121,129 @@ const CONDITIONAL = /\b(beta|coming soon|planned|on the roadmap|roadmap|on reque
 const LIMIT = /\b(up to|maximum|max\.?|limit(?:ed)? to|at most|no more than|only|except|excluding|per (?:day|month|batch|hour|minute))\b|\d+\s*(?:\/|per)\s*(?:day|month|batch|hour|minute)/i;
 const QUANTITATIVE = /\b(capacit\w*|limits?|volume|throughput|scal\w*|speed|quota|how many|batch size|performance)\b/i;
 
+/* ----------------------------------------------------------------------------------------------- material components */
+
+const SUFFIXES = [
+  "izations", "isations", "ization", "isation", "ations", "ating", "ation", "ments", "izing", "ising", "ated", "ates", "ment", "ized", "izes",
+  "ised", "ises", "ings", "ions", "ally", "ate", "ize", "ise", "ing", "ers", "ery", "ion", "ive", "ity", "ed", "es", "er", "al", "ly", "s", "y", "e",
+];
+/** Derivational root for component matching: personalization/personalized → person, attachment/attached → attach. */
+export function root(word: string): string {
+  let w = word.toLowerCase();
+  if (w.length > 4 && /i(?:ed|es)$/.test(w)) w = `${w.slice(0, -3)}y`; // retried/retries → retry
+  for (let guard = 0; guard < 4; guard++) {
+    const suf = SUFFIXES.find((x) => w.endsWith(x) && w.length - x.length >= 3);
+    if (!suf) break;
+    w = w.slice(0, -suf.length);
+  }
+  return /([b-df-hj-np-tv-z])\1$/.test(w) ? w.slice(0, -1) : w;
+}
+
+/** Generic software-verb equivalences (roots). Deliberately small: a synonym can only widen matching within a component. */
+const EQUIVALENT: string[][] = [
+  ["deliv", "send", "sent", "dispatch", "mail"],
+  ["test", "trial"],
+  ["track", "monitor", "status", "report"],
+  ["import", "upload", "load", "ingest"],
+  ["recov", "retry", "resum", "resend", "re-send"],
+  ["gener", "creat", "produc", "render", "build"],
+  ["custom", "edit", "design", "adjust", "personal"],
+  ["review", "preview", "check", "inspect"],
+  ["map", "match", "assign"],
+  ["roster", "recipient", "participant", "attendee"],
+  ["attach", "includ"],
+  ["visual", "drag", "wysiwyg", "graphic"],
+];
+const EQUIV = new Map<string, Set<string>>();
+for (const group of EQUIVALENT) {
+  const roots = new Set(group.map(root));
+  for (const r of roots) EQUIV.set(r, roots);
+}
+const rootsOf = (s: string) => new Set(contentTokens(s.replace(/[-–]/g, " ")).map(root));
+const PREFIXES = ["de", "re", "pre", "un", "auto"];
+/** Same root, an equivalent root, or the same root behind a common prefix (deduplication ~ duplicate). */
+const hasRoot = (passage: Set<string>, r: string) =>
+  passage.has(r) ||
+  [...(EQUIV.get(r) ?? [])].some((x) => passage.has(x)) ||
+  [...passage].some((x) => x.length >= 4 && r.length >= 4 && PREFIXES.some((p) => r === p + x || x === p + r));
+
+/** Named products, platforms, formats and protocols: a component naming one is only met if the passage names it too. */
+const KNOWN_SPECIFIC = new Set([
+  "gmail", "outlook", "google", "microsoft", "office", "slack", "teams", "jira", "zapier", "excel", "sheets", "csv", "pdf", "png", "svg", "json", "xml",
+  "api", "sso", "saml", "scim", "oauth", "smtp", "sms", "whatsapp", "salesforce", "hubspot", "shopify", "stripe", "windows", "macos", "linux", "ios",
+  "android", "github", "gitlab", "notion", "dropbox", "drive", "linkedin", "zoom", "canvas", "moodle", "lti", "scorm", "blockchain", "qr",
+]);
+
+export interface ComponentCheck {
+  components: { text: string; met: boolean; missing: string[] }[];
+  met: number;
+}
+
+/**
+ * Split a capability name into its material components ("Email personalization and Gmail delivery" → two) and check each against
+ * the passage. A component is met only if every named product/format in it appears and its other terms are present (all of them
+ * for one- or two-term components, two thirds otherwise). Quantitative terms are met by a stated number.
+ */
+export function checkComponents(dimensionName: string, passage: string): ComponentCheck {
+  const words = dimensionName.split(/\s+/).filter((w) => /\p{L}/u.test(w));
+  const titleCase = words.length > 1 && words.filter((w) => /^\p{Lu}/u.test(w)).length / words.length > 0.5;
+  const passageRoots = rootsOf(passage);
+  const passageWords = new Set(normalizeForMatch(passage).split(/[^\p{L}\p{N}]+/u));
+  const hasNumber = /\d/.test(passage);
+  const parts = dimensionName.split(/\s*(?:,|&|\/|\+|\band\b|\bplus\b|\bwith\b|\bincluding\b)\s*/i).map((x) => x.trim()).filter((x) => contentTokens(x).length);
+  const components = parts.map((text) => {
+    const raw = text.split(/[\s-]+/).filter(Boolean);
+    const specific = raw
+      .filter((w, idx) => {
+        const bare = w.replace(/[^\p{L}\p{N}]/gu, "");
+        const low = bare.toLowerCase();
+        if (!bare) return false;
+        if (KNOWN_SPECIFIC.has(low) || /^\p{Lu}{2,}$/u.test(bare) || /\d/.test(bare)) return true;
+        const initial = idx === 0 && text === parts[0];
+        return !titleCase && !initial && /^\p{Lu}/u.test(bare);
+      })
+      .map((w) => w.replace(/[^\p{L}\p{N}]/gu, "").toLowerCase());
+    const general = contentTokens(text.replace(/[-–]/g, " ")).filter((t) => !specific.includes(t));
+    const missing: string[] = specific.filter((sp) => !passageWords.has(sp));
+    const ok = general.filter((t) => hasRoot(passageRoots, root(t)) || (QUANTITATIVE.test(t) && hasNumber));
+    const needed = general.length <= 2 ? general.length : Math.ceil((general.length * 2) / 3);
+    if (ok.length < needed) missing.push(...general.filter((t) => !ok.includes(t)));
+    return { text, met: missing.length === 0, missing };
+  });
+  return { components, met: components.filter((c) => c.met).length };
+}
+
+/* ----------------------------------------------------------------------------------------------- statement type */
+
+export type StatementType = "description" | "instruction" | "recommendation";
+const IMPERATIVE = new Set([
+  "upload", "import", "write", "select", "send", "add", "use", "create", "design", "build", "track", "view", "check", "click", "open", "set", "adjust",
+  "place", "review", "preview", "connect", "configure", "choose", "enter", "fill", "drag", "drop", "map", "edit", "download", "install", "run", "test",
+  "verify", "start", "go", "make", "fix", "generate", "export", "share", "schedule", "filter", "sort", "correct", "find", "normalize", "archive",
+  "simulate", "confirm", "pick", "paste", "type", "save", "copy", "launch", "try", "follow", "visit", "sign", "log", "email", "attach", "assign",
+]);
+/** A second word that turns a leading verb-noun into a subject ("Send simulates…", "Preview button shows…"). */
+const SUBJECT_FOLLOWER = /^(simulates|sends|creates|generates|imports|lets|allows|supports|includes|provides|offers|is|are|was|can|will|works|runs|opens|stores|keeps|delivers|uses|shows|produces|requires|button|feature|option|tab|mode|page|menu|dialog|screen|view|panel|step|action|history|log|logs)$/i;
+const OBJECT_MARKER = /^(a|an|the|your|each|every|all|any|this|these|those|them|it|yourself|one|our|my|its|their)$/i;
+const ADVICE = /\b(we recommend|recommended|we suggest|you should|you'?ll want to|make sure|be sure to|remember to|don'?t forget|it'?s (?:a good idea|best|wise|advisable)|it is (?:a good idea|best|wise|advisable)|best practice|pro tip|consider)\b|\b(?:tip|hint)\s*:/i;
+const SUBJECT_ACTS = /\b(it|the (?:app|application|tool|platform|software|service|product|system|editor)|we|our (?:app|tool|platform|software|service|product))\s+(?:\w+ly\s+)?(?:\w+s|can|will|lets|allows)\b/i;
+
+/** Is the passage a description of the product, an instruction to its user, or advice? Lexical and conservative. */
+export function statementType(passage: string, subjectName: string): StatementType {
+  const first = passage.replace(/^[\s>*_#`\-•\d.)]+/, "").split(/(?<=[.!?])\s/)[0] ?? "";
+  const words = first.replace(/[*_`]/g, "").split(/\s+/).filter(Boolean);
+  const lead = (words[0] ?? "").toLowerCase().replace(/[^a-z]/g, "");
+  const next = (words[1] ?? "").replace(/[^A-Za-z]/g, "");
+  // Many of these verbs are also nouns ("Email delivery is built in"), so an imperative needs a determiner or pronoun object.
+  const imperative = IMPERATIVE.has(lead) && !SUBJECT_FOLLOWER.test(next) && OBJECT_MARKER.test(next);
+  const subj = normalizeForMatch(subjectName);
+  const describesSubject = (subj.length >= 4 && normalizeForMatch(passage).includes(subj)) || SUBJECT_ACTS.test(passage);
+  if (ADVICE.test(passage) || (imperative && /\b(first|beforehand|before (?:you|sending|launching|going live|the (?:full|real|whole) (?:batch|send|run)))\b/i.test(first))) {
+    return "recommendation";
+  }
+  return imperative && !describesSubject ? "instruction" : "description";
+}
+
 export function coverage(terms: Set<string>, passage: Set<string>): number {
   if (!terms.size) return 0;
   let hit = 0;
@@ -137,7 +260,12 @@ export interface RelationInput {
   claimedPolarity: "support" | "negate";
 }
 
-export function classifyRelation(i: RelationInput): { verdict: Verdict; reasons: string[] } {
+export function classifyRelation(i: RelationInput): { verdict: Verdict; reasons: string[]; statement: StatementType } {
+  const r = classifyRelationInner(i);
+  return { ...r, statement: statementType(i.passage, i.subjectName) };
+}
+
+function classifyRelationInner(i: RelationInput): { verdict: Verdict; reasons: string[] } {
   const reasons: string[] = [];
   const norm = normalizeForMatch(i.passage);
   const mentions = (name: string) => {
@@ -155,13 +283,20 @@ export function classifyRelation(i: RelationInput): { verdict: Verdict; reasons:
   const p = stems(i.passage);
   const nameCov = coverage(stems(i.dimension.name), p);
   const descCov = coverage(stems(i.dimension.description), p);
-  if (nameCov < 0.34 && descCov < 0.25) {
+  // Relevance accepts literal overlap, or every component established through recognized synonyms ("recipient list" for roster).
+  const parts = checkComponents(i.dimension.name, i.passage);
+  if (nameCov < 0.34 && descCov < 0.25 && !(parts.components.length > 0 && parts.met === parts.components.length)) {
     return { verdict: "unrelated", reasons: [`Shares too few terms with "${i.dimension.name}" (${Math.round(nameCov * 100)}% of its name terms) to count as evidence for it.`] };
   }
   const negated = NEGATION.test(i.passage);
   const retired = RETIRED.test(i.passage);
   const deprecated = DEPRECATED.test(i.passage);
+  const partial = parts.components.length > 1 && parts.met > 0 && parts.met < parts.components.length;
+  const missingText = parts.components.filter((c) => !c.met).map((c) => `"${c.text}"`).join(", ");
   if (i.claimedPolarity === "negate") {
+    if (partial && (negated || retired)) {
+      return { verdict: "limited", reasons: [`States a negative about only part of "${i.dimension.name}"; ${missingText} is not addressed, so the capability as a whole is not shown to be absent.`] };
+    }
     if (deprecated && !retired && !negated) {
       return { verdict: "polarity_unclear", reasons: ["Describes the capability as deprecated or legacy: it may still work, so this is neither support nor absence; not counted."] };
     }
@@ -178,6 +313,19 @@ export function classifyRelation(i: RelationInput): { verdict: Verdict; reasons:
   if (QUANTITATIVE.test(`${i.dimension.name} ${i.dimension.description}`) && !/\d/.test(i.passage)) {
     return { verdict: "unrelated", reasons: [`"${i.dimension.name}" is quantitative, but the passage states no quantity or limit.`] };
   }
+  const statement = statementType(i.passage, i.subjectName);
+  if (statement === "recommendation") {
+    return { verdict: "recommendation", reasons: ["Advice to the user (for example to test or check something manually); it does not establish that the product has a dedicated feature, so it is not counted."] };
+  }
+  if (parts.met === 0) {
+    return { verdict: "unrelated", reasons: [`Establishes none of the components of "${i.dimension.name}" (missing: ${parts.components.map((c) => c.missing.join(" ")).join("; ")}).`] };
+  }
+  if (partial) {
+    return { verdict: "incomplete", reasons: [`Supports only part of "${i.dimension.name}": ${missingText} is not established by this passage.`] };
+  }
+  if (statement === "instruction") {
+    return { verdict: "instruction", reasons: ["A usage instruction, not a description of the product: it implies a workflow step but does not by itself establish a dedicated feature."] };
+  }
   if (CONDITIONAL.test(i.passage)) {
     reasons.push("Support is conditional (plan, release stage or prerequisite).");
     return { verdict: "conditional", reasons };
@@ -191,12 +339,23 @@ export function classifyRelation(i: RelationInput): { verdict: Verdict; reasons:
 
 /** Deterministic cell status from per-passage verdicts. Contradictory passages are preserved as "disputed". */
 export function statusFromVerdicts(verdicts: Verdict[], selfDocumenting: boolean): CellStatus {
-  const supports = verdicts.filter((v) => v === "supports" || v === "limited" || v === "conditional");
+  const supports = verdicts.filter((v) => SUPPORTING.has(v));
   const negates = verdicts.filter((v) => v === "negates");
   if (supports.length && negates.length) return "disputed";
   if (negates.length) return "absent";
   if (!supports.length) return "unknown";
   if (verdicts.includes("limited")) return "partial";
   if (verdicts.includes("supports")) return selfDocumenting ? "confirmed" : "claimed";
-  return "conditional";
+  if (verdicts.includes("conditional")) return "conditional";
+  return "partial"; // only incomplete or instruction-type passages
+}
+
+/** Verdicts that count toward a capability. `incomplete` and `instruction` can only ever produce a partial cell. */
+export const SUPPORTING = new Set<Verdict>(["supports", "limited", "conditional", "incomplete", "instruction"]);
+
+/** Why a partial cell is partial: a stated limit (a real capability boundary) or incomplete evidence (an evidence gap). */
+export function partialBasis(verdicts: Verdict[]): "limited" | "incomplete_evidence" | null {
+  if (verdicts.includes("limited")) return "limited";
+  if (verdicts.includes("supports") || verdicts.includes("conditional")) return null;
+  return verdicts.some((v) => v === "incomplete" || v === "instruction") ? "incomplete_evidence" : null;
 }

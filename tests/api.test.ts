@@ -83,8 +83,16 @@ describe("human review and execution packs", () => {
 
     // Approval without the reviewed scope hash is refused (OMEGA-05).
     expect((await request(a).post(`/api/runs/${run.id}/recommendations/${rec.id}/review`).set(H).send({ status: "approved" })).status).toBe(400);
-    const hash = (run as Run & { compat: { scopes: Record<string, { hash: string }> } }).compat.scopes[rec.id]!.hash;
-    const ok = await request(a).post(`/api/runs/${run.id}/recommendations/${rec.id}/review`).set(H).send({ status: "approved", note: "Go <b>ahead</b>", scopeHash: hash });
+    const view = (run as Run & { compat: { scopes: Record<string, { hash: string; scope: { authority: string; proposals: { key: string; section: string; text: string }[] } }> } }).compat.scopes[rec.id]!;
+    const hash = view.hash;
+    // Implement-mode decisions authorize only proposal lines the owner adopts; investigations adopt nothing (Final Strike).
+    const adopt = view.scope.authority === "implement" ? view.scope.proposals.filter((p) => p.section === "implementation" && !/^Original /.test(p.text)).map((p) => p.key).slice(0, 1) : [];
+    if (view.scope.authority === "implement") {
+      const none = await request(a).post(`/api/runs/${run.id}/recommendations/${rec.id}/review`).set(H).send({ status: "approved", scopeHash: hash });
+      expect(none.status).toBe(400);
+      expect(none.body.code).toBe("nothing_authorized");
+    }
+    const ok = await request(a).post(`/api/runs/${run.id}/recommendations/${rec.id}/review`).set(H).send({ status: "approved", note: "Go <b>ahead</b>", scopeHash: hash, adopt });
     expect(ok.body.review.status).toBe("approved");
     expect(ok.body.approval.scopeHash).toBe(hash);
     expect(ok.body.review.note).toBe("Go ahead");
@@ -92,17 +100,20 @@ describe("human review and execution packs", () => {
     const json = await request(a).get(`/api/runs/${run.id}/packs/${rec.id}?format=json`).set(H);
     expect(json.status).toBe(200);
     const pack = JSON.parse(json.text);
-    expect(pack.schema).toBe("parallax.execution-pack/v2");
+    expect(pack.schema).toBe("parallax.execution-pack/v3");
     expect(pack.humanApproval.scopeHash).toBe(hash);
     expect(pack.humanApproval.status).toBe("approved");
-    for (const k of ["objective", "productContext", "problemStatement", "evidence", "decision", "implementationDirection", "inScope", "nonGoals", "constraints", "risks", "dependencies", "acceptanceCriteria", "verificationPlan", "reevaluationCriteria", "unresolvedAssumptions", "humanApproval"]) {
-      expect(pack).toHaveProperty(k);
-    }
+    expect(pack.humanApproval.adoptedProposals).toEqual(adopt);
+    for (const k of ["authority", "authorizedScope", "context", "evidence", "humanApproval", "safetyNotice"]) expect(pack).toHaveProperty(k);
+    for (const k of ["implementation", "inScope", "nonGoals", "constraints", "acceptanceCriteria", "verificationPlan", "hash", "mode"]) expect(pack.authorizedScope).toHaveProperty(k);
+    for (const k of ["objective", "productContext", "problemStatement", "decision", "proposalsNotAdopted", "unresolvedAssumptions"]) expect(pack.context).toHaveProperty(k);
+    expect(pack.context.trust).toBe("non_authoritative");
 
     const md = await request(a).get(`/api/runs/${run.id}/packs?format=md`).set(H);
     expect(md.status).toBe(200);
     expect(md.headers["content-type"]).toMatch(/markdown/);
-    for (let i = 1; i <= 15; i++) expect(md.text).toMatch(new RegExp(`## ${i}\\. `));
+    for (let i = 1; i <= 4; i++) expect(md.text).toMatch(new RegExp(`## ${i}\\. `));
+    for (const m of ["authorized-scope", "context", "untrusted-research"]) expect(md.text).toContain(`parallax:${m}`);
 
     // Rejection removes it from exports
     await request(a).post(`/api/runs/${run.id}/recommendations/${rec.id}/review`).set(H).send({ status: "rejected" });

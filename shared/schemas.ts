@@ -134,7 +134,9 @@ export function egressOf(input: Partial<Pick<ProductInput, "egress">>): { shareP
 /* ------------------------------------------------------------------ */
 
 export const ClaimClass = z.enum([
-  "observed", // directly retrieved and inspected
+  "observed", // directly retrieved and inspected by Parallax (for example a search listing)
+  "documented", // stated in the subject's own documentation; not run or verified by Parallax
+  "third_party_claim", // stated by an apparently independent publisher; not verified
   "user_provided",
   "vendor_claim", // marketing statement on the vendor's own site
   "public_opinion",
@@ -223,8 +225,10 @@ export const EvidenceSchema = z.object({
   relation: z
     .object({
       dimensionId: z.string(),
-      verdict: z.enum(["supports", "limited", "conditional", "negates", "unrelated", "polarity_unclear", "other_entity", "ambiguous_entity"]),
+      verdict: z.enum(["supports", "limited", "conditional", "negates", "unrelated", "polarity_unclear", "other_entity", "ambiguous_entity", "incomplete", "instruction", "recommendation"]),
       reasons: z.array(z.string()),
+      /** Whether the passage describes the product, instructs its user, or advises (not counted). */
+      statement: z.enum(["description", "instruction", "recommendation"]).optional(),
     })
     .nullable()
     .optional(),
@@ -315,6 +319,8 @@ export const MatrixCellSchema = z.object({
   limitingEvidenceIds: z.array(z.string()).optional(),
   /** Reasons extracted passages were not counted (unrelated, polarity, other entity, not located). */
   rejected: z.array(z.string()).optional(),
+  /** For partial cells: a stated limit of the capability, or evidence that covers only part of it (an evidence gap, not a product gap). */
+  partialBasis: z.enum(["limited", "incomplete_evidence"]).nullable().optional(),
 });
 export type MatrixCell = z.infer<typeof MatrixCellSchema>;
 
@@ -429,7 +435,12 @@ export const RecommendationSchema = z.object({
       scopeHash: z.string(),
       approvedAt: z.string(),
       note: z.string(),
+      /** v1 approvals only (flagged lines expressly authorized). Empty for current approvals. */
       authorizedFlagged: z.array(z.string()),
+      /** Proposal lines the owner adopted into the authorized scope (implement mode only). */
+      adopted: z.array(z.string()).optional(),
+      /** Hash of the exact authorized scope (trusted lines plus adopted lines). */
+      authorizedScopeHash: z.string().optional(),
       scope: z.unknown(),
     })
     .nullable()
@@ -445,8 +456,8 @@ export const ReviewPatchSchema = z.object({
   note: trimmed(LIMITS.mediumText).default(""),
   /** The scope hash the reviewer was shown. Required for every decision except reset-to-pending. */
   scopeHash: z.string().max(80).optional(),
-  /** Flagged proposal items the reviewer expressly authorizes. */
-  authorizeFlagged: z.array(z.string().max(40)).max(40).default([]),
+  /** Proposal lines the reviewer adopts into the authorized scope (implement-mode decisions only). */
+  adopt: z.array(z.string().max(40)).max(60).default([]),
 });
 
 /* ------------------------------------------------------------------ */
@@ -590,41 +601,50 @@ export type UnreadableRun = { id: string; unreadable: true; error: string };
 /*  Execution pack                                                     */
 /* ------------------------------------------------------------------ */
 
-const ScopeLineSchema = z.object({
+const AuthorizedLineSchema = z.object({
+  key: z.string(),
   text: z.string(),
-  origin: z.enum(["owner", "provider_generated", "parallax_rule", "parallax_investigation", "parallax_fixed"]),
+  /** Only trusted origins can be authorized: a fixed Parallax template, the owner's own words, or a line the owner adopted. */
+  origin: z.enum(["parallax_template", "owner", "owner_adopted"]),
+  /** For adopted lines: who wrote the line before the owner adopted it. */
+  sourceOrigin: z.enum(["provider_generated", "parallax_derived"]).optional(),
 });
+const ContextLineSchema = z.object({ key: z.string(), section: z.string(), text: z.string(), origin: z.enum(["provider_generated", "parallax_derived"]), flagged: z.string().nullable() });
 
-/** Execution pack v2: built only from an immutable, currently valid approval snapshot (OMEGA-05/06). */
+/**
+ * Execution pack v3 (Final Strike): authorized instructions, non-authoritative context and untrusted research are separate
+ * structures. Built only from a currently valid approval and re-validated against the authority model at export.
+ */
 export const ExecutionPackSchema = z.object({
-  schema: z.literal("parallax.execution-pack/v2"),
+  schema: z.literal("parallax.execution-pack/v3"),
   id: z.string(),
   generatedAt: z.string(),
   runId: z.string(),
   recommendationId: z.string(),
-  humanApproval: z.object({ status: z.literal("approved"), scopeHash: z.string(), approvedAt: z.string(), note: z.string(), authorizedFlaggedItems: z.array(z.string()) }),
-  authority: z.object({ statement: z.string(), downstreamConstraints: z.array(z.string()) }),
-  objective: z.string(),
-  productContext: z.object({
-    name: z.string(),
-    stage: z.string(),
-    purpose: z.string(),
-    audience: z.string(),
-    philosophy: z.string(),
-    constraints: z.string(),
-    scopeNote: z.string(),
+  humanApproval: z.object({
+    status: z.literal("approved"), scopeHash: z.string(), authorizedScopeHash: z.string(), approvedAt: z.string(), note: z.string(), adoptedProposals: z.array(z.string()),
   }),
-  problemStatement: z.string(),
-  decision: z.object({ category: DecisionCategory, priority: z.string(), confidence: z.string(), rationale: z.string(), score: ScoreSchema, scoringFormula: z.string() }),
-  implementationDirection: z.array(ScopeLineSchema),
-  inScope: z.array(ScopeLineSchema),
-  nonGoals: z.array(ScopeLineSchema),
-  constraints: z.array(ScopeLineSchema),
-  risks: z.array(ScopeLineSchema),
-  dependencies: z.array(ScopeLineSchema),
-  acceptanceCriteria: z.array(ScopeLineSchema),
-  reevaluationCriteria: z.array(ScopeLineSchema),
-  verificationPlan: z.object({ automated: z.array(z.string()), manual: z.array(z.string()) }),
+  authority: z.object({ model: z.string(), mode: z.enum(["investigate", "implement"]), statement: z.string(), downstreamConstraints: z.array(z.string()) }),
+  authorizedScope: z.object({
+    hash: z.string(),
+    mode: z.enum(["investigate", "implement"]),
+    implementation: z.array(AuthorizedLineSchema),
+    inScope: z.array(AuthorizedLineSchema),
+    nonGoals: z.array(AuthorizedLineSchema),
+    constraints: z.array(AuthorizedLineSchema),
+    acceptanceCriteria: z.array(AuthorizedLineSchema),
+    verificationPlan: z.object({ automated: z.array(z.string()), manual: z.array(z.string()) }),
+  }),
+  context: z.object({
+    trust: z.literal("non_authoritative"),
+    notice: z.string(),
+    objective: z.string(),
+    productContext: z.object({ name: z.string(), stage: z.string(), purpose: z.string(), audience: z.string(), philosophy: z.string(), constraints: z.string(), scopeNote: z.string() }),
+    problemStatement: z.string(),
+    decision: z.object({ category: DecisionCategory, priority: z.string(), confidence: z.string(), rationale: z.string(), score: ScoreSchema, scoringFormula: z.string() }),
+    proposalsNotAdopted: z.array(ContextLineSchema),
+    unresolvedAssumptions: z.array(z.string()),
+  }),
   evidence: z.array(
     z.object({
       id: z.string(),
@@ -640,8 +660,6 @@ export const ExecutionPackSchema = z.object({
       untrustedExcerpt: z.string(),
     }),
   ),
-  excludedProposals: z.array(z.object({ text: z.string(), origin: z.string(), reason: z.string() })),
-  unresolvedAssumptions: z.array(z.string()),
   safetyNotice: z.string(),
 });
 export type ExecutionPack = z.infer<typeof ExecutionPackSchema>;

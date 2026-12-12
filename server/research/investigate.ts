@@ -2,8 +2,8 @@ import type { ClaimClass, Dimension, Evidence, MatrixCell, SourceType } from "..
 import { CREDIT_COST, type ScrapeResult } from "../olostep/client.js";
 import type { RunContext } from "./context.js";
 import { BudgetExceededError, CancelledError } from "./gateway.js";
-import { classificationForRole, pageRecord, publisherOf, redactDiagnostic, retrievalProblem, roleFor, roleLimitation } from "./provenance.js";
-import { classifyRelation, locateQuote, pageText, statusFromVerdicts, type Located, type PageText, type Verdict } from "./semantics.js";
+import { classificationForRole, ownerKey, pageRecord, publisherOf, redactDiagnostic, retrievalProblem, roleFor, roleLimitation } from "./provenance.js";
+import { classifyRelation, locateQuote, pageText, partialBasis, statusFromVerdicts, SUPPORTING, type Located, type PageText, type Verdict } from "./semantics.js";
 import { cleanText, githubReadmeUrl, hostOf } from "./text.js";
 
 /** Descriptive property key: the extractor relies on key names, so opaque keys like "d1" yield "not_mentioned". */
@@ -52,7 +52,7 @@ export interface CellDraft {
 }
 
 export type Relation = NonNullable<Evidence["relation"]>;
-const COUNTED = new Set<Verdict>(["supports", "limited", "conditional", "negates"]);
+const COUNTED = new Set<Verdict>([...SUPPORTING, "negates"]);
 
 /**
  * Deterministic cell status from extracted quotes (OMEGA-01).
@@ -90,13 +90,13 @@ export function cellFromQuotes(params: {
       }
       grounded++;
       const rel = classifyRelation({ passage: loc.passage, dimension, subjectName: params.subjectName ?? "", otherEntityNames: params.otherEntityNames ?? [], claimedPolarity });
-      const relation: Relation = { dimensionId: dimension.id, verdict: rel.verdict, reasons: rel.reasons };
+      const relation: Relation = { dimensionId: dimension.id, verdict: rel.verdict, reasons: rel.reasons, statement: rel.statement };
       if (COUNTED.has(rel.verdict)) {
         if (counted.filter((c) => (c.verdict === "negates") === (rel.verdict === "negates")).length >= 2) continue;
-        counted.push({ id: params.addEvidence(loc, relation, selfDocumenting ? "observed" : "vendor_claim"), verdict: rel.verdict });
-      } else if (rel.verdict === "polarity_unclear") {
+        counted.push({ id: params.addEvidence(loc, relation, selfDocumenting ? "documented" : "vendor_claim"), verdict: rel.verdict });
+      } else if (rel.verdict === "polarity_unclear" || rel.verdict === "recommendation") {
         // Preserve inconvenient passages: stored and listed, but not counted.
-        const id = params.addEvidence(loc, relation, selfDocumenting ? "observed" : "vendor_claim");
+        const id = params.addEvidence(loc, relation, selfDocumenting ? "documented" : "vendor_claim");
         rejected.push(`${id}: ${rel.reasons[0]}`);
       } else {
         rejected.push(`“${cleanText(loc.passage, 100)}” — ${rel.reasons[0]}`);
@@ -107,6 +107,7 @@ export function cellFromQuotes(params: {
   handle(params.negating, "negate");
 
   const status = statusFromVerdicts(counted.map((c) => c.verdict), selfDocumenting);
+  const basisOfPartial = status === "partial" ? partialBasis(counted.map((c) => c.verdict)) : null;
   const supportingEvidenceIds = counted.filter((c) => c.verdict !== "negates").map((c) => c.id);
   const limitingEvidenceIds = counted.filter((c) => c.verdict === "negates" || c.verdict === "limited" || c.verdict === "conditional").map((c) => c.id);
   const basis = selfDocumenting
@@ -115,7 +116,9 @@ export function cellFromQuotes(params: {
   const note = {
     confirmed: basis,
     claimed: basis,
-    partial: `Supported with a stated limit or exception. ${basis}`,
+    partial: basisOfPartial === "incomplete_evidence"
+      ? `Evidence covers only part of this capability, or only as usage instructions; a full, dedicated capability is not established. ${basis}`
+      : `Supported with a stated limit or exception. ${basis}`,
     conditional: `Support depends on a plan, release stage or prerequisite. ${basis}`,
     disputed: "The same page contains passages that both describe and deny this capability. Both are kept; read them before relying on either.",
     absent: "The page explicitly states this is not supported.",
@@ -129,6 +132,7 @@ export function cellFromQuotes(params: {
       evidenceIds: [...new Set(counted.map((c) => c.id))],
       supportingEvidenceIds, limitingEvidenceIds,
       ...(rejected.length ? { rejected: rejected.slice(0, 6) } : {}),
+      ...(status === "partial" ? { partialBasis: basisOfPartial } : {}),
     },
     quotesChecked: checked,
     quotesGrounded: grounded,
@@ -190,9 +194,10 @@ export async function investigate(ctx: RunContext): Promise<InvestigationStats> 
         if (competitor) competitor.pagesInvestigated = 1;
         const data = (page.json ?? {}) as Extracted;
         const title = page.title ?? `${t.name}`;
-        const ownPublisher = publisherOf(t.entityUrl ?? t.url);
-        const otherUrls = allUrls.filter((u) => publisherOf(u) !== ownPublisher);
-        const role = roleFor(t.url, t.entityUrl ?? t.url, otherUrls);
+        const subjectUrls = t.entityId === "product" ? [run.input.websiteUrl, run.input.repoUrl, t.url].filter((u): u is string => !!u) : [t.entityUrl ?? t.url];
+        const ownOwners = new Set(subjectUrls.map(ownerKey).filter(Boolean));
+        const otherUrls = allUrls.filter((u) => !ownOwners.has(ownerKey(u)));
+        const role = roleFor(t.url, t.entityUrl ?? t.url, otherUrls, subjectUrls);
         const otherNames = allNames.filter((n) => n !== t.name);
         const provenance = {
           sourceRole: role, publisher: publisherOf(t.url), requestedUrl: t.url, providerReportedUrl: record.providerReportedUrl,
@@ -238,7 +243,7 @@ export async function investigate(ctx: RunContext): Promise<InvestigationStats> 
           registry.add({
             url: t.url, title, sourceType: t.sourceType, provider: "olostep.llm_extract", retrievedAt: record.retrievedAt, passage: loc.passage, subject: t.name,
             subjectKind: t.subjectKind, retrievalStatus: "retrieved", grounding: loc.match === "approximate" ? "near_verbatim" : "verbatim",
-            classification: classificationForRole(role) === "observed" ? "observed" : "vendor_claim",
+            classification: classificationForRole(role) === "documented" ? "documented" : "vendor_claim",
             limitations: [roleLimitation(role), "Stated limitation or requirement, as written by the publisher."],
             ...provenance, quoteMatch: loc.match, quoteLocation: { start: loc.start, end: loc.end }, context: loc.context, extractorText: loc.extractorText, relation: null,
           });

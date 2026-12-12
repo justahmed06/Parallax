@@ -30,16 +30,18 @@ function RecCard({ rec, run, onRun, readOnly }: { rec: Recommendation; run: RunV
   const [note, setNote] = useState(rec.review.note);
   const [busy, setBusy] = useState<ReviewStatus | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [authorized, setAuthorized] = useState<string[]>(rec.approval?.authorizedFlagged ?? []);
+  const [adopted, setAdopted] = useState<string[]>(rec.approval?.adopted ?? []);
   const dim = rec.dimensionId ? run.dimensions.find((d) => d.id === rec.dimensionId) : null;
   const scope = run.compat.scopes[rec.id];
-  const sections = scope ? [...new Set(scope.scope.items.map((i) => i.section))] : [];
+  const investigate = scope?.scope.authority === "investigate";
+  const authSections = scope ? [...new Set(scope.scope.authorized.map((i) => i.section))] : [];
+  const adoptable = (key: string, section: string, text: string) => !investigate && ["implementation", "in_scope", "non_goal", "acceptance"].includes(section) && !/^Original /.test(text) && !!key;
 
   async function review(status: ReviewStatus) {
     setBusy(status);
     setError(null);
     try {
-      await api.review(run.id, rec.id, status, note, scope?.hash, status === "approved" ? authorized : []);
+      await api.review(run.id, rec.id, status, note, scope?.hash, status === "approved" ? adopted : []);
       onRun(await api.getRun(run.id));
     } catch (e) {
       if (e instanceof ApiError && e.status === 409) {
@@ -91,26 +93,47 @@ function RecCard({ rec, run, onRun, readOnly }: { rec: Recommendation; run: RunV
                 <Icon name="expand_more" className="text-sage transition-transform group-open:rotate-180" />
               </summary>
               <div className="space-y-4 border-t hairline p-4">
-                {sections.map((s) => (
-                  <div key={s}>
-                    <h4 className="text-[0.7rem] uppercase tracking-wider text-sage-dim">{SECTION_LABEL[s] ?? s}</h4>
+                <Notice tone={investigate ? "sage" : "emerald"} icon={investigate ? "search" : "gavel"} title={investigate ? "Investigation only" : "What approval authorizes"}>
+                  {investigate
+                    ? "Approving authorizes investigation and a written finding only. Proposals below are context and cannot be adopted; any implementation needs a new scope and approval."
+                    : "Approval authorizes Parallax's fixed safeguards, your own constraints, and only the proposal lines you adopt below. Proposals you do not adopt stay context."}
+                </Notice>
+                {authSections.map((s) => (
+                  <div key={`a-${s}`}>
+                    <h4 className="text-[0.7rem] uppercase tracking-wider text-sage-dim">Authorized · {SECTION_LABEL[s] ?? s}</h4>
                     <ul className="mt-1.5 space-y-1.5">
-                      {scope.scope.items.filter((i) => i.section === s).map((i) => (
-                        <li key={i.key} className={`text-sm leading-relaxed [overflow-wrap:anywhere] ${i.flagged ? "rounded-lg border border-crimson/40 bg-crimson/[0.05] p-2.5" : ""}`}>
-                          <span className={i.flagged ? "text-ivory" : "text-sage"}>{i.text}</span>{" "}
-                          <span className="text-[0.68rem] text-sage-dim">· {ORIGIN_LABEL[i.origin]}</span>
-                          {i.flagged && (
-                            <label className="mt-2 flex items-start gap-2 text-xs text-crimson-text">
-                              <input type="checkbox" className="mt-0.5 accent-crimson" disabled={readOnly} checked={authorized.includes(i.key)}
-                                onChange={(e) => setAuthorized((a) => (e.target.checked ? [...a, i.key] : a.filter((k) => k !== i.key)))} />
-                              <span>Flagged: {i.flagged}. Excluded from the pack unless you authorize this line.</span>
-                            </label>
-                          )}
+                      {scope!.scope.authorized.filter((i) => i.section === s).map((i) => (
+                        <li key={i.key} className="text-sm leading-relaxed text-sage [overflow-wrap:anywhere]">
+                          {i.text} <span className="text-[0.68rem] text-sage-dim">· {ORIGIN_LABEL[i.origin]}</span>
                         </li>
                       ))}
                     </ul>
                   </div>
                 ))}
+                {scope && scope.scope.proposals.length > 0 && (
+                  <div>
+                    <h4 className="text-[0.7rem] uppercase tracking-wider text-sage-dim">Proposals · not authorized{investigate ? "" : " unless adopted"}</h4>
+                    <ul className="mt-1.5 space-y-1.5">
+                      {scope.scope.proposals.map((i) => {
+                        const canAdopt = adoptable(i.key, i.section, i.text);
+                        return (
+                          <li key={i.key} className={`rounded-lg border p-2.5 text-sm leading-relaxed [overflow-wrap:anywhere] ${i.flagged ? "border-crimson/40 bg-crimson/[0.05]" : "border-line-strong"}`}>
+                            <span className="text-[0.68rem] uppercase tracking-wider text-sage-dim">{SECTION_LABEL[i.section] ?? i.section}</span>
+                            <p className="text-sage">{i.text} <span className="text-[0.68rem] text-sage-dim">· {ORIGIN_LABEL[i.origin]}</span></p>
+                            {i.flagged && <p className="mt-1 text-xs text-crimson-text">Flagged: {i.flagged}. Read carefully before adopting.</p>}
+                            {canAdopt && (
+                              <label className="mt-2 flex items-start gap-2 text-xs text-ivory">
+                                <input type="checkbox" className="mt-0.5 accent-emerald" disabled={readOnly} checked={adopted.includes(i.key)}
+                                  onChange={(e) => setAdopted((a) => (e.target.checked ? [...a, i.key] : a.filter((k) => k !== i.key)))} />
+                                <span>Adopt this line into the authorized scope</span>
+                              </label>
+                            )}
+                          </li>
+                        );
+                      })}
+                    </ul>
+                  </div>
+                )}
                 {rec.originalProposal && (
                   <div className="rounded-lg border border-line-strong p-3 text-xs text-sage-dim">
                     <p className="text-sage">Original proposal (reference only — not part of the approvable scope)</p>

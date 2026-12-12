@@ -38,6 +38,8 @@ export interface EvidenceProfile {
   independentPublishers: number;
   /** Every grounded item is a search listing or a user statement. */
   weakOnly: boolean;
+  /** Every grounded item establishes a capability only in part, or only as a usage instruction. */
+  partialOnly?: boolean;
   contradicted: boolean;
   disputed: boolean;
   linkedPartial: boolean;
@@ -54,8 +56,9 @@ export function confidenceFrom(p: EvidenceProfile): { confidence: Recommendation
       : { confidence: "assumption", basis: ["No grounded evidence."] };
   }
   if (p.weakOnly) return { confidence: "low", basis: ["Only search listings or user statements; neither confirms a claim."] };
+  if (p.partialOnly) return { confidence: "low", basis: ["Cited passages establish the capability only in part or as usage instructions."] };
   let level: Recommendation["confidence"] = "moderate";
-  basis.push(`${p.grounded} grounded excerpt(s) from ${p.publishers} publisher(s)${p.independentPublishers ? `, ${p.independentPublishers} independent` : ", none independent"}.`);
+  basis.push(`${p.grounded} grounded excerpt(s) from ${p.publishers} owner(s)${p.independentPublishers ? `, ${p.independentPublishers} independent` : ", none independent"}.`);
   if (p.publishers >= 2 && p.independentPublishers >= 1) level = "high";
   else basis.push(p.publishers < 2 ? "A single source: no independent corroboration." : "No independent source: self-published material only.");
   if (p.linkedPartial && level === "high") {

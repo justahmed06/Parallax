@@ -29,7 +29,7 @@ server/
   decisions/scoring.ts      Transparent priority formula, confidence from grounding
   decisions/recommend.ts    Stage F: matrix-rule + synthesis recommendations, downgrades, ranking
   execution/scope.ts        Effective scope, scope hash, directive screening, approval state
-  execution/packs.ts        Stage H: execution pack v2 JSON + Markdown from an approval snapshot
+  execution/packs.ts        Stage H: execution pack v3 JSON + Markdown from an approval snapshot (authorized scope / context / untrusted research)
 src/                        React UI (Overview, Landscape, Evidence, Decisions, Execution)
 tests/                      Vitest suites; tests/fixtures.ts holds SYNTHETIC mocked provider responses
 ```
@@ -64,7 +64,14 @@ discovered, retrieved or synthesized: the server answers `503 missing_credential
 5. **Findings.** A finding is split into clauses; each must be supported by a single cited passage (≥0.5 key-term coverage, ≥0.3 partial).
    Results are independent of citation order. Weak-only roles cap at partial; comparative claims supported only by one subject's pages cap at
    partial; several excerpts from one publisher are one source. Absence assertions are checked against the matrix, including disputed cells.
-6. **Confidence** comes from an evidence profile: high requires two publishers including an independent one; partial, disputed, unsupported
+5b. **Components and statement type.** A compound capability ("Email personalization and Gmail delivery") needs every component
+   established (named products such as Gmail must appear literally); a passage covering only some is `incomplete` (partial cell, basis
+   `incomplete_evidence`, routed to INVESTIGATE rather than IMPROVE). Usage instructions are `instruction` (partial at most); advice ("send a
+   test to yourself first") is `recommendation` and is not counted. Claim classes distinguish `documented` (the product's own docs or
+   repository), `vendor_claim`, `third_party_claim`, `provider_synthesis` and `observed` (only what Parallax itself verified).
+6. **Confidence** comes from an evidence profile. Publishers are counted by **owner**, not hostname (a GitHub repository, its raw files and
+   its `*.github.io` site are one owner; shared hosts such as medium.com or netlify.app have unknown ownership and earn no independence).
+   High requires two owners including an independent one; partial, disputed, unsupported
    or contradicted linked results lower it.
 7. **Downgrades.** Unsupported or contradicted synthesis proposals become investigation-only scopes; the original is kept as
    `originalProposal`, outside any approvable scope.
@@ -103,13 +110,17 @@ that a page's own statements are true.
 
 ### Human review and execution
 
-Recommendations start as `pending`. The effective scope (product context, decision, evidence digests and every action line labelled with
-its author: owner, Olostep Answers, Parallax rule, investigation template or fixed safeguard) is canonicalised and hashed. The UI shows that
+Recommendations start as `pending`. The effective scope has three parts: `authorized` (fixed Parallax templates for the decision's authority
+mode, plus the owner's onboarding constraints), `proposals` (every research- or provider-derived action line, keyed, screened and
+non-authoritative) and `context` (decision title, problem, rationale, product context, evidence digests). INVESTIGATE/AVOID map to authority
+mode `investigate` (no adoption possible, template acceptance only); other categories to `implement`, where approval must adopt at least one
+implementation or in-scope proposal (400 `nothing_authorized`; investigate adoption → 400 `investigation_only`). The scope is canonicalised and hashed. The UI shows that
 scope; approval must quote its hash (409 if it changed) and stores an immutable snapshot plus review history. Packs are built only from a
 snapshot whose hash still equals the current scope's hash (403 `scope_changed` otherwise); approvals recorded before snapshots existed are
-`legacy` and require re-review (403 `rereview_required`). Provider-generated lines that match out-of-scope patterns are flagged and excluded
-unless authorized individually. Pack v2 Markdown wraps the authorized scope, untrusted research and excluded proposals in
-`<!-- parallax:… -->` markers.
+`legacy` and require re-review (403 `rereview_required`); approvals recorded under the earlier authority model are `stale`. At export
+`assertAuthority` re-checks every authorized line (template text for this mode, the owner's own input, or an adopted proposal key) and the
+recorded authorized-scope hash (403 `authority_violation`). Pack v3 Markdown wraps the authorized scope, context and untrusted research in
+`<!-- parallax:… -->` markers; the heading carries no research text and all research text is escaped.
 
 ### Expenditure
 

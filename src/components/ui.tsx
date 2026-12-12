@@ -82,7 +82,9 @@ export function Badge({ tone = "sage", children, title }: { tone?: Tone; childre
 }
 
 export const CLASS_META: Record<ClaimClass, { label: string; tone: Tone; hint: string }> = {
-  observed: { label: "Observed", tone: "emerald", hint: "Directly retrieved and inspected by Parallax" },
+  observed: { label: "Observed", tone: "emerald", hint: "Directly observed by Parallax (for example a search listing); not a verified capability" },
+  documented: { label: "Documented", tone: "emerald", hint: "Stated in the product's own documentation; Parallax did not run or verify it" },
+  third_party_claim: { label: "Third-party claim", tone: "gold", hint: "Stated by an apparently independent publisher; not verified" },
   user_provided: { label: "User-provided", tone: "ivory", hint: "Stated by you; not independently verified" },
   vendor_claim: { label: "Vendor claim", tone: "gold", hint: "Statement on the vendor's own site" },
   public_opinion: { label: "Public opinion", tone: "gold", hint: "User or reviewer opinion from a public source" },
@@ -151,6 +153,9 @@ export const COVERAGE_META = {
 
 export const ORIGIN_LABEL: Record<string, string> = {
   owner: "You",
+  owner_adopted: "Adopted by you",
+  parallax_template: "Parallax fixed template",
+  parallax_derived: "Parallax rule (research-derived text)",
   provider_generated: "Olostep Answers (AI)",
   parallax_rule: "Parallax rule",
   parallax_investigation: "Parallax investigation template",

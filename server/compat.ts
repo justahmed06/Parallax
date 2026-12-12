@@ -34,6 +34,16 @@ export function interpret(run: Run): Run & { compat: RunCompat } {
       notes.push("Provider synthesis and citation records carry the synthesis time in their 'retrieved' field; those pages were not retrieved at that time.");
     }
   }
+  // Records classified before the Final Strike rules: shown as recorded, with what the current rules would treat differently.
+  if (run.evidence.some((e) => e.relation && !e.relation.statement)) {
+    notes.push("Matrix cells were classified before compound-capability and statement-type checks: a counted passage may support only part of a capability (for example email delivery but not Gmail delivery) or be advice rather than a feature. Treat confirmed/claimed cells as unreviewed.");
+  }
+  if (run.evidence.some((e) => e.sourceRole === "self_documentation" && e.classification === "observed")) {
+    notes.push("Repository documentation is labelled \"observed\" in this record; current rules label it \"documented\" because Parallax did not run or verify the software.");
+  }
+  if (run.recommendations.some((r) => /publisher\(s\)/.test((r.confidenceBasis ?? []).join(" ")))) {
+    notes.push("Confidence was computed with publishers counted by hostname; current rules count by owner (a repository and its GitHub Pages site are one owner).");
+  }
   const approvals: RunCompat["approvals"] = {};
   const scopes: RunCompat["scopes"] = {};
   for (const r of run.recommendations) {
@@ -42,7 +52,7 @@ export function interpret(run: Run): Run & { compat: RunCompat } {
     const st = approvalState(run, r);
     approvals[r.id] =
       st.state === "valid" ? { state: "valid", detail: "Approval matches the current scope.", scopeHash: st.scopeHash }
-      : st.state === "stale" ? { state: "stale", detail: "The scope changed after approval. Re-review required before export.", scopeHash: st.scopeHash, currentHash: st.currentHash }
+      : st.state === "stale" ? { state: "stale", detail: st.reason, scopeHash: st.scopeHash, currentHash: st.currentHash }
       : st.state === "legacy" ? { state: "legacy", detail: st.reason }
       : { state: "none", detail: "" };
   }

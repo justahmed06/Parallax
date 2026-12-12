@@ -94,7 +94,7 @@ export async function understand(ctx: RunContext): Promise<void> {
           const id = ctx.registry.add({
             url: t.url, title: page.title ?? `${input.name} — ${t.label}`, sourceType: t.kind, provider: "olostep.scrape",
             retrievedAt: record.retrievedAt, passage: lead, subject: input.name, subjectKind: "product",
-            retrievalStatus: "retrieved", grounding: "verbatim", classification: t.kind === "repository" ? "observed" : "vendor_claim",
+            retrievalStatus: "retrieved", grounding: "verbatim", classification: t.kind === "repository" ? "documented" : "vendor_claim",
             sourceRole: t.kind === "repository" ? "self_documentation" : "vendor_marketing", publisher: publisherOf(t.url), requestedUrl: t.url,
             providerReportedUrl: record.providerReportedUrl, providerResponseId: record.responseId, contentHash: text.hash, contentLength: text.text.length,
             quoteMatch: "normalized", quoteLocation: null, context: null, extractorText: null, publishedAt: null, lastUpdatedAt: null, relation: null,

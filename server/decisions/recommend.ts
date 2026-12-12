@@ -1,6 +1,6 @@
 import { DecisionCategory, type Dimension, type Evidence, type Recommendation } from "../../shared/schemas.js";
 import type { RunContext, SynthesisRec } from "../research/context.js";
-import { publisherOf } from "../research/provenance.js";
+import { isIndependentSource, ownerKey, runOwners } from "../research/provenance.js";
 import { contentTokens, termSupport } from "../research/text.js";
 import { roleOf } from "../research/verify.js";
 import { computeScore, confidenceFrom, priorityOf, type EvidenceProfile } from "./scoring.js";
@@ -13,9 +13,14 @@ type Draft = Omit<Recommendation, "id" | "priority" | "score" | "confidence" | "
   impact: number; relevance: number; risk: number; basis: { relevance: string; impact: string; effort: string; risk: string };
 };
 
+/** Passages whose relation to a capability was not counted (wrong entity, unrelated, advice, polarity unclear) cannot ground a decision. */
+const NOT_COUNTED = new Set(["other_entity", "ambiguous_entity", "unrelated", "recommendation", "polarity_unclear"]);
+const PARTIAL_ONLY = new Set(["incomplete", "instruction"]);
+const usable = (e: Evidence) => GROUNDED.has(e.grounding) && !(e.relation && NOT_COUNTED.has(e.relation.verdict));
+
 function countGrounding(ctx: Pick<RunContext, "registry">, ids: string[]) {
   const ev = ids.map((id) => ctx.registry.get(id)).filter((e): e is Evidence => !!e);
-  return { grounded: ev.filter((e) => GROUNDED.has(e.grounding)).length, providerOnly: ev.filter((e) => e.grounding === "provider_attributed").length };
+  return { grounded: ev.filter(usable).length, providerOnly: ev.filter((e) => e.grounding === "provider_attributed").length };
 }
 
 const INDEPENDENT = new Set(["independent_coverage", "user_review"]);
@@ -23,9 +28,11 @@ const INDEPENDENT = new Set(["independent_coverage", "user_review"]);
 /** Evidence strength for a set of cited IDs, including verdicts of findings and cells that rely on the same evidence. */
 export function evidenceProfile(ctx: Pick<RunContext, "registry" | "run">, ids: string[]): EvidenceProfile {
   const ev = ids.map((id) => ctx.registry.get(id)).filter((e): e is Evidence => !!e);
-  const grounded = ev.filter((e) => GROUNDED.has(e.grounding));
-  const pubs = new Set(grounded.map((e) => e.publisher ?? publisherOf(e.url) ?? `user:${e.id}`));
-  const indep = new Set(grounded.filter((e) => INDEPENDENT.has(roleOf(e))).map((e) => e.publisher ?? publisherOf(e.url) ?? e.id));
+  const grounded = ev.filter(usable);
+  // Publishers are counted by owner, not hostname: a repository and its Pages site are one publisher (OMEGA-02).
+  const pubs = new Set(grounded.map((e) => ownerKey(e.url) ?? `user:${e.id}`));
+  const owners = runOwners(ctx.run);
+  const indep = new Set(grounded.filter((e) => INDEPENDENT.has(roleOf(e)) && isIndependentSource(e.url, owners)).map((e) => ownerKey(e.url)!));
   const idSet = new Set(ids);
   const linked = ctx.run.findings.filter((f) => f.evidenceIds.some((id) => idSet.has(id)));
   return {
@@ -34,6 +41,7 @@ export function evidenceProfile(ctx: Pick<RunContext, "registry" | "run">, ids: 
     publishers: pubs.size,
     independentPublishers: indep.size,
     weakOnly: grounded.length > 0 && grounded.every((e) => ["search_listing", "user_input"].includes(roleOf(e))),
+    partialOnly: grounded.length > 0 && grounded.every((e) => !!e.relation && PARTIAL_ONLY.has(e.relation.verdict)),
     contradicted: linked.some((f) => f.verification.status === "contradicted"),
     disputed: ctx.run.matrix.some((c) => c.status === "disputed" && c.evidenceIds.some((id) => idSet.has(id))),
     linkedPartial: linked.some((f) => f.verification.status === "partially_supported"),
@@ -86,6 +94,8 @@ export function matrixRecommendations(ctx: RunContext): Draft[] {
     };
     const ruleBasis = (rel: number, impact: string, effort: string, risk: string) => ({ relevance: `${rel} — fixed by the Parallax matrix rule.`, impact, effort, risk });
     const majority = withIt.length >= Math.max(1, Math.ceil(investigated.length / 2));
+    // Partial because the evidence covers only part of the capability: an evidence gap, not a known product limitation.
+    const ownGap = own?.status === "partial" && own.partialBasis === "incomplete_evidence";
 
     if (own && POSITIVE.has(own.status) && withIt.length <= Math.floor(investigated.length / 3)) {
       drafts.push({
@@ -119,13 +129,13 @@ export function matrixRecommendations(ctx: RunContext): Draft[] {
         impact: 2, relevance: 2, risk: 2,
         basis: ruleBasis(2, "2 — rule default: competitor prevalence suggests expectation, not proven value.", "M — rule default for a new capability.", "2 — rule default: new scope can dilute focus."),
       });
-    } else if (own && own.status === "unknown" && majority) {
+    } else if (own && (own.status === "unknown" || ownGap) && majority) {
       const stated = userCap(d);
       drafts.push({
         ...common,
         title: `Investigate: ${d.name}`,
         category: "INVESTIGATE",
-        problem: `${names} ${withIt.length === 1 ? "states" : "state"} support for "${d.name}", but no retrieved ${run.input.name} source mentions it${stated ? ` (the user lists "${stated.name}")` : ""}. Missing evidence is not proof of absence.`,
+        problem: `${names} ${withIt.length === 1 ? "states" : "state"} support for "${d.name}", but ${ownGap ? `retrieved ${run.input.name} sources establish it only in part` : `no retrieved ${run.input.name} source mentions it`}${stated ? ` (the user lists "${stated.name}")` : ""}. Missing evidence is not proof of absence.`,
         evidenceIds: compEvidence,
         rationale: "Before building or marketing anything, establish whether the capability exists and whether its absence from public material is a documentation gap or a product gap.",
         expectedValue: "Resolves an unknown cheaply; may reveal a documentation gap rather than a feature gap.",
@@ -137,7 +147,7 @@ export function matrixRecommendations(ctx: RunContext): Draft[] {
         fieldOrigin: "parallax_investigation" as const,
         basis: ruleBasis(2, "2 — rule default: resolves an unknown.", "S — rule default: an audit.", "1 — rule default: no product change."),
       });
-    } else if (own?.status === "partial" && withIt.length >= 1) {
+    } else if (own?.status === "partial" && !ownGap && withIt.length >= 1) {
       drafts.push({
         ...common,
         title: `Improve: ${d.name}`,
