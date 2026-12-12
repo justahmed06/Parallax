@@ -91,7 +91,7 @@ export async function understand(ctx: RunContext): Promise<void> {
             retrievalStatus: "retrieved", grounding: "verbatim", classification: t.kind === "repository" ? "observed" : "vendor_claim",
             limitations: [t.kind === "repository" ? "Self-published documentation; describes intended behavior, not audited code." : "Product's own marketing page."],
           });
-          profile.purpose.push({ text: lead.slice(0, 500), origin: "observed", evidenceIds: [id] });
+          profile.purpose.push({ text: cleanText(lead, 500), origin: "observed", evidenceIds: [id] });
         }
       } catch (err) {
         if (err instanceof CancelledError) throw err;

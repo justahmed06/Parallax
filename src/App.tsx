@@ -85,7 +85,7 @@ export function App() {
   return (
     <EvidenceContext.Provider value={openEvidence}>
       <a href="#main" className="sr-only focus:not-sr-only focus:fixed focus:left-4 focus:top-4 focus:z-50 focus:rounded focus:bg-ink focus:px-3 focus:py-2">Skip to content</a>
-      <header className="glass sticky top-0 z-30 border-x-0 border-t-0">
+      <header className="glass-chrome sticky top-0 z-30">
         <div className="mx-auto flex max-w-7xl items-center gap-4 px-5 py-3 sm:px-8">
           <a href="#/" className="flex items-center gap-2.5" aria-label="Parallax home">
             <Mark />

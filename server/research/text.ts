@@ -19,7 +19,11 @@ export function cleanText(input: string, max = 700): string {
   s = s.replace(/!\[[^\]]*\]\([^)]*\)/g, " "); // images
   s = s.replace(/\[([^\]]{0,300})\]\([^)]*\)/g, "$1"); // links -> text
   s = s.replace(/\s+/g, " ").trim();
-  if (s.length > max) s = `${s.slice(0, max - 1).trimEnd()}…`;
+  if (s.length > max) {
+    const cut = s.slice(0, max - 1);
+    const space = cut.lastIndexOf(" ");
+    s = `${(space > max * 0.7 ? cut.slice(0, space) : cut).trimEnd()}…`;
+  }
   return s;
 }
 

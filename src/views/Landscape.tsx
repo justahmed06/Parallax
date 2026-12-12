@@ -82,9 +82,9 @@ export function Landscape({ run }: { run: Run }) {
               <tbody>
                 {run.dimensions.map((d) => (
                   <tr key={d.id} className="border-b hairline last:border-0">
-                    <th scope="row" className="sticky left-0 z-10 max-w-64 bg-surface px-4 py-3 text-left align-top font-normal">
+                    <th scope="row" className="sticky left-0 z-10 min-w-[9rem] max-w-64 bg-surface px-3 py-3 text-left align-top font-normal sm:px-4">
                       <span className="text-ivory">{d.name}</span>
-                      <span className="mt-0.5 block text-xs leading-snug text-sage-dim">{d.description}</span>
+                      <span className="mt-0.5 hidden text-xs leading-snug text-sage-dim sm:block">{d.description}</span>
                     </th>
                     {columns.map((c) => {
                       const cell = run.matrix.find((m) => m.entityId === c.id && m.dimensionId === d.id);
