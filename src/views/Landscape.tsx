@@ -31,7 +31,7 @@ export function Landscape({ run }: { run: Run }) {
                 <div className="flex flex-wrap items-start justify-between gap-x-3 gap-y-2">
                   <div className="min-w-0">
                     <p className="font-mono text-[0.66rem] text-gold-bright">{c.id} · {KIND_LABEL[c.kind]}</p>
-                    <h3 className="display mt-1 text-2xl text-ivory [overflow-wrap:anywhere]">{c.name}</h3>
+                    <h3 className="ui-heading mt-1 text-xl text-ivory [overflow-wrap:anywhere]">{c.name}</h3>
                   </div>
                   <Badge tone={c.investigation === "investigated" ? "emerald" : c.investigation === "failed" ? "crimson" : "sage"}>
                     {c.investigation === "investigated" ? "Investigated" : c.investigation === "failed" ? "Retrieval failed" : "Not selected"}
@@ -77,7 +77,7 @@ export function Landscape({ run }: { run: Run }) {
                   <th scope="col" className="sticky left-0 z-10 bg-surface px-4 py-3 text-left font-normal text-sage">Capability</th>
                   {columns.map((c) => (
                     <th key={c.id} scope="col" className={`px-3 py-3 text-left font-normal ${c.self ? "bg-emerald/[0.05] text-ivory" : "text-sage"}`}>
-                      <span className="display text-base text-ivory">{c.name}</span>
+                      <span className="ui-heading text-sm text-ivory">{c.name}</span>
                       {c.self && <span className="block font-mono text-[0.6rem] uppercase tracking-wider text-emerald">Your product</span>}
                     </th>
                   ))}

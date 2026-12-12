@@ -68,8 +68,8 @@
   --color-amber: var(--px-caution);
 
   --font-display: "Cormorant Garamond", "Iowan Old Style", "Palatino Linotype", Palatino, Georgia, serif;
-  /* Google Sans is used only if installed locally; it is not bundled (licence not established). Inter is the shipped UI face. */
-  --font-sans: "Google Sans", "Inter Variable", Inter, "Segoe UI", system-ui, -apple-system, sans-serif;
+  /* Poppins (SIL OFL 1.1): 400 body, 500 navigation and controls, 600 workspace headings. */
+  --font-sans: "Poppins", "Segoe UI", system-ui, -apple-system, sans-serif;
   --font-mono: "IBM Plex Mono", ui-monospace, "Cascadia Mono", Consolas, monospace;
 }
 
@@ -107,6 +107,10 @@
   }
   input, textarea, select, button {
     font: inherit;
+  }
+  /* Navigation and controls: Poppins Medium. */
+  button, [role="tab"], summary, .nav-item, a[download] {
+    font-weight: 500;
   }
   a {
     color: inherit;
@@ -166,6 +170,13 @@
     font-family: var(--font-display);
     font-weight: 500;
     letter-spacing: -0.01em;
+  }
+  /* Workspace headings: Poppins SemiBold. Cormorant is reserved for the wordmark and hero titles. */
+  .ui-heading {
+    font-family: var(--font-sans);
+    font-weight: 600;
+    letter-spacing: -0.015em;
+    line-height: 1.25;
   }
   .metric {
     font-family: var(--font-mono);

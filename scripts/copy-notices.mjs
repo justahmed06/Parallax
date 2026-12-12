@@ -9,7 +9,7 @@ const sources = {
   "react-dom.LICENSE.txt": "node_modules/react-dom/LICENSE",
   "scheduler.LICENSE.txt": "node_modules/scheduler/LICENSE",
   "zod.LICENSE.txt": "node_modules/zod/LICENSE",
-  "inter.OFL.txt": "node_modules/@fontsource-variable/inter/LICENSE",
+  "poppins.OFL.txt": "node_modules/@fontsource/poppins/LICENSE",
   "cormorant-garamond.OFL.txt": "node_modules/@fontsource/cormorant-garamond/LICENSE",
   "ibm-plex-mono.OFL.txt": "node_modules/@fontsource/ibm-plex-mono/LICENSE",
   "material-symbols.Apache-2.0.txt": "node_modules/@material-symbols/svg-400/LICENSE",

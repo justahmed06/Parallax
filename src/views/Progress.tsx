@@ -77,7 +77,7 @@ export function ProgressPanel({ run, onCancel }: { run: Run; onCancel: () => voi
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
           <p className="eyebrow">Research in progress</p>
-          <h1 id="progress-title" className="display mt-1 text-3xl text-ivory sm:text-4xl">Studying {run.input.name}</h1>
+          <h1 id="progress-title" className="ui-heading mt-1 text-2xl text-ivory sm:text-3xl">Studying {run.input.name}</h1>
         </div>
         <p className="metric flex items-center gap-1.5 text-sm text-sage"><Icon name="schedule" size={16} />{fmtElapsed(now - started)}</p>
       </div>

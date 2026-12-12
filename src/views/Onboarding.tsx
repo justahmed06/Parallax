@@ -167,13 +167,13 @@ export function Onboarding({ health, history, unreadable, onStarted, onOpen }: {
             </div>
           )}
 
-          <div role="tablist" aria-label="Research inputs" className="mt-5 grid grid-cols-3 gap-1 rounded-xl border hairline bg-ink/40 p-1">
+          <div role="tablist" aria-label="Research inputs" className="mt-5 flex gap-1 rounded-xl border hairline bg-ink/40 p-1">
             {TABS.map((t, i) => {
               const n = tabErrors(t.id);
               return (
                 <button key={t.id} ref={(el) => { tabRefs.current[t.id] = el; }} type="button" role="tab" id={`tab-${t.id}`} aria-selected={tab === t.id} aria-controls={`panel-${t.id}`}
                   tabIndex={tab === t.id ? 0 : -1} onClick={() => setTab(t.id)} onKeyDown={(e) => onTabKey(e, i)}
-                  className={`flex min-h-10 items-center justify-center gap-1.5 rounded-lg px-2 text-sm transition-colors ${tab === t.id ? "bg-emerald/[0.14] text-ivory shadow-[inset_0_0_0_1px_rgb(54_184_122/0.3)]" : "text-sage hover:text-ivory"}`}>
+                  className={`flex min-h-10 min-w-fit flex-1 items-center justify-center gap-1.5 whitespace-nowrap rounded-lg px-1.5 text-xs transition-colors min-[380px]:px-2 min-[380px]:text-sm ${tab === t.id ? "bg-emerald/[0.14] text-ivory shadow-[inset_0_0_0_1px_rgb(54_184_122/0.3)]" : "text-sage hover:text-ivory"}`}>
                   {t.label}
                   {n > 0 && <span className="metric rounded-full bg-crimson/20 px-1.5 text-[0.62rem] text-crimson-text" aria-label={`${n} error${n > 1 ? "s" : ""}`}>{n}</span>}
                 </button>

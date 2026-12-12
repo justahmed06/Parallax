@@ -162,7 +162,6 @@ calls report actual credits; Answers calls do not, so their cost is estimated at
 
 ## Licence
 
-**Not yet declared.** An MIT licence is prepared in [`LICENSE.proposed`](LICENSE.proposed) for the owner's decision; it takes effect only if
-the owner adopts it. Bundled third-party assets (Inter, Cormorant Garamond and IBM Plex Mono under the SIL OFL 1.1; Material Symbols under
-Apache-2.0; React and Zod under MIT) are listed in [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md), and their licence texts ship in
+[MIT](LICENSE) © 2026 Muhammad Ahmed Nasir. Bundled third-party assets (Poppins, Cormorant Garamond and IBM Plex Mono under the SIL OFL 1.1;
+Material Symbols under Apache-2.0; React and Zod under MIT) are listed in [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md), and their licence texts ship in
 `dist/client/licenses/`. Google Sans is not bundled.

@@ -191,7 +191,7 @@ export function SectionHeading({ eyebrow, title, children, as: H = "h2" }: { eye
   return (
     <header className="mb-6">
       <p className="eyebrow">{eyebrow}</p>
-      <H className="display mt-1 text-3xl text-ivory sm:text-4xl">{title}</H>
+      <H className="ui-heading mt-1 text-2xl text-ivory sm:text-3xl">{title}</H>
       {children && <div className="mt-2 max-w-3xl text-sm leading-relaxed text-sage">{children}</div>}
     </header>
   );
@@ -208,7 +208,7 @@ export function Notice({ tone = "amber", icon = "info", title, children }: { ton
     <div className={`flex gap-3 rounded-xl border p-4 ${c}`}>
       <Icon name={icon} size={18} className="mt-0.5" />
       <div className="min-w-0 text-sm leading-relaxed text-sage">
-        {title && <p className="mb-1 font-medium text-ivory">{title}</p>}
+        {title && <p className="mb-1 font-semibold text-ivory">{title}</p>}
         {children}
       </div>
     </div>
@@ -219,7 +219,7 @@ export function EmptyState({ title, children }: { title: string; children?: Reac
   return (
     <div className="panel flex flex-col items-center px-6 py-14 text-center">
       <Mark size={36} />
-      <h3 className="display mt-4 text-2xl text-ivory">{title}</h3>
+      <h3 className="ui-heading mt-4 text-xl text-ivory">{title}</h3>
       {children && <div className="mt-2 max-w-md text-sm leading-relaxed text-sage">{children}</div>}
     </div>
   );

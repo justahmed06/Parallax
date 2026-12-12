@@ -34,7 +34,7 @@ export function EvidenceCard({ e, run, flat = false }: { e: EvidenceRecord; run?
         {role && <Badge tone="sage" title={role.hint}>{role.label}</Badge>}
       </header>
       <p className="mt-2 text-xs text-sage-dim">About <span className="text-sage">{e.subject}</span>{e.publisher ? <> · published by <span className="metric text-sage">{e.publisher}</span></> : null}</p>
-      <h3 className="mt-2 text-sm font-medium text-ivory [overflow-wrap:anywhere]">{e.title}</h3>
+      <h3 className="mt-2 text-sm font-semibold text-ivory [overflow-wrap:anywhere]">{e.title}</h3>
       <SafeLink url={e.url} className="mt-0.5 block font-mono text-[0.7rem] text-sage">{e.url ?? (e.provider === "user" ? "User-provided" : "Provider synthesis (no single source URL)")}</SafeLink>
       <blockquote className="prose-quote mt-4">“{e.passage}”</blockquote>
       {e.quoteMatch === "approximate" && e.extractorText && (

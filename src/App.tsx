@@ -142,7 +142,7 @@ export function App() {
             {run && (
               <div className="mt-6 px-2">
                 <p className="eyebrow">Research</p>
-                <p className="display mt-1 truncate text-xl text-ivory" title={run.input.name}>{run.input.name}</p>
+                <p className="ui-heading mt-1 truncate text-base text-ivory" title={run.input.name}>{run.input.name}</p>
                 <div className="mt-2 flex flex-wrap gap-1.5">
                   <Badge tone={STATUS_TONE[run.status]}>{run.status}</Badge>
                   <Badge tone={{ insufficient: "crimson", limited: "amber", adequate: "emerald" }[run.compat.coverage.level] as "crimson"}>{run.compat.coverage.level}</Badge>
@@ -169,7 +169,7 @@ export function App() {
               <nav id="mobile-nav" aria-label="Views" className="animate-fade border-t hairline px-3 pb-4 pt-3">
                 {run && (
                   <div className="mb-3 flex flex-wrap items-center gap-2 px-2">
-                    <span className="display text-lg text-ivory">{run.input.name}</span>
+                    <span className="ui-heading text-base text-ivory">{run.input.name}</span>
                     <Badge tone={STATUS_TONE[run.status]}>{run.status}</Badge>
                   </div>
                 )}
@@ -187,7 +187,7 @@ export function App() {
             onStarted={(id) => (window.location.hash = `#/run/${id}/overview`)} onOpen={(id) => (window.location.hash = `#/run/${id}/overview`)} />
         ) : loadError && !run ? (
           <div className="mx-auto max-w-xl px-6 py-24 text-center">
-            <p className="display text-3xl text-ivory">This research could not be loaded.</p>
+            <p className="ui-heading text-2xl text-ivory">This research could not be loaded.</p>
             <p className="mt-2 text-sm text-sage">{loadError}</p>
             <a href="#/" className="mt-6 inline-block text-sm text-gold-bright underline underline-offset-4">Return home</a>
           </div>

@@ -201,7 +201,7 @@ export function Overview({ run, onRun, go }: { run: RunView; onRun: (r: RunView)
                   <span className="display text-3xl text-gold">{["I", "II", "III"][i]}</span>
                   <Badge tone={CATEGORY_META[r.category].tone}>{r.category}</Badge>
                 </div>
-                <h3 className="display mt-3 text-xl leading-snug text-ivory">{r.title}</h3>
+                <h3 className="ui-heading mt-3 text-lg text-ivory [overflow-wrap:anywhere]">{r.title}</h3>
                 <p className="mt-2 line-clamp-4 text-sm leading-relaxed text-sage">{r.problem}</p>
                 <p className="metric mt-auto pt-4 text-[0.68rem] text-sage-dim">{r.priority} · {r.confidence} confidence · {c.approvals[r.id]?.state === "valid" ? "approved" : c.approvals[r.id]?.state === "legacy" ? "approved (re-review to export)" : c.approvals[r.id]?.state === "stale" ? "approval stale" : r.review.status}</p>
               </li>
@@ -227,7 +227,7 @@ export function Overview({ run, onRun, go }: { run: RunView; onRun: (r: RunView)
           <div className="flex items-start justify-between gap-4">
             <div>
               <p className="eyebrow">Product profile</p>
-              <h2 className="display mt-1 text-2xl text-ivory">What Parallax understands</h2>
+              <h2 className="ui-heading mt-1 text-xl text-ivory">What Parallax understands</h2>
             </div>
             {!editing && <Button variant="quiet" onClick={() => setEditing(true)}><Icon name="edit" size={18} />Edit</Button>}
           </div>
@@ -272,7 +272,7 @@ export function Overview({ run, onRun, go }: { run: RunView; onRun: (r: RunView)
 
         <div className="panel min-w-0 p-6">
           <p className="eyebrow">Critical evaluation</p>
-          <h2 className="display mt-1 text-2xl text-ivory">All findings</h2>
+          <h2 className="ui-heading mt-1 text-xl text-ivory">All findings</h2>
           <p className="mt-2 text-xs leading-relaxed text-sage-dim">Synthesized by Olostep Answers, then checked clause by clause against the evidence each one cites.</p>
           {run.findings.length === 0 ? (
             <p className="mt-4 text-sm text-sage-dim">No findings were produced for this run.</p>
@@ -283,7 +283,7 @@ export function Overview({ run, onRun, go }: { run: RunView; onRun: (r: RunView)
                 if (!items.length) return null;
                 return (
                   <div key={kind}>
-                    <h3 className={`mb-2.5 text-sm font-medium ${kind === "risk" || kind === "weakness" ? "text-crimson-text" : "text-ivory"}`}>{label}</h3>
+                    <h3 className={`mb-2.5 text-sm font-semibold ${kind === "risk" || kind === "weakness" ? "text-crimson-text" : "text-ivory"}`}>{label}</h3>
                     <ul className="space-y-2.5">{items.map((f) => <FindingItem key={f.id} f={f} />)}</ul>
                   </div>
                 );

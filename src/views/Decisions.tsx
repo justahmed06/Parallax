@@ -69,7 +69,7 @@ function RecCard({ rec, run, onRun, readOnly }: { rec: Recommendation; run: RunV
             <span className="ml-auto"><Badge tone={REVIEW_TONE[rec.review.status]}>{rec.review.status}</Badge></span>
           </div>
           <div>
-            <h3 id={`rec-${rec.id}`} className="display text-2xl leading-snug text-ivory">{rec.title}</h3>
+            <h3 id={`rec-${rec.id}`} className="ui-heading text-xl text-ivory [overflow-wrap:anywhere]">{rec.title}</h3>
             <p className="mt-2 text-sm leading-relaxed text-sage">{rec.problem}</p>
           </div>
           <ApprovalBanner run={run} rec={rec} />

@@ -72,7 +72,7 @@ export function Execution({ run, go }: { run: RunView; go: (view: string) => voi
                 <button type="button" onClick={() => setSelected(r.id)} aria-current={active?.id === r.id ? "true" : undefined}
                   className={`w-full rounded-2xl border p-4 text-left transition-colors ${active?.id === r.id ? "border-emerald/50 bg-emerald/[0.08]" : "border-line bg-surface/60 hover:border-line-strong"}`}>
                   <span className="flex items-center gap-2"><Badge tone={CATEGORY_META[r.category].tone}>{r.category}</Badge><span className="metric text-[0.66rem] text-gold-bright">{r.priority}</span></span>
-                  <span className="display mt-2 block text-lg leading-snug text-ivory">{r.title}</span>
+                  <span className="ui-heading mt-2 block text-base text-ivory [overflow-wrap:anywhere]">{r.title}</span>
                 </button>
               </li>
             ))}

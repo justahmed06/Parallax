@@ -35,10 +35,12 @@ shapes, orbital rings or particles.
 
 ## Typography
 
-- **Cormorant Garamond** (OFL): wordmark, hero, section and card titles.
-- **UI:** the stack is `"Google Sans", "Inter Variable", Inter, …`. **Google Sans is not bundled**: its font files state it is not offered
-  under open terms, and no redistribution licence was available. It is used only if installed locally; the shipped face is **Inter** (OFL).
-  This is an unresolved design deviation pending the owner's licensing decision.
+- **Cormorant Garamond** (OFL): wordmark, entrance hero, the run-name hero and ornamental numerals.
+- **Poppins** (OFL, Indian Type Foundry; via Fontsource): Regular 400 for body text, Medium 500 for navigation and controls (buttons, tabs,
+  nav items, disclosures), SemiBold 600 for workspace headings (`.ui-heading`, in-panel headings). Workspace heading sizes are one step
+  smaller than the serif sizes they replaced, to account for Poppins' larger x-height.
+- **Google Sans** (the originally specified UI face) is proprietary and is neither bundled nor referenced; Poppins replaces it by the
+  owner's decision.
 - **IBM Plex Mono** (OFL): metrics (`.metric`, tabular numerals), identifiers, eyebrows.
 
 ## Iconography
