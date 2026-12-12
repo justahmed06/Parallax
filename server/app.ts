@@ -1,0 +1,237 @@
+import express, { type NextFunction, type Request, type Response } from "express";
+import { ProductInputSchema, ProfilePatchSchema, ReviewPatchSchema, type Run, type Statement } from "../shared/schemas.js";
+import { approvedPacks, buildPack, packToMarkdown } from "./execution/packs.js";
+import { OlostepClient, OlostepError } from "./olostep/client.js";
+import { executeRun, newRun, type PipelineDeps } from "./research/pipeline.js";
+import { cleanText } from "./research/text.js";
+import { isRunId, type RunStore } from "./store.js";
+
+export interface AppDeps {
+  store: RunStore;
+  getApiKey: () => string;
+  createClient?: (apiKey: string) => OlostepClient;
+  defaults: PipelineDeps["defaults"];
+  timeoutMs: number;
+  retryDelayMs?: number;
+}
+
+const LOCAL_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]"]);
+
+function hostname(hostHeader: string | undefined): string | null {
+  if (!hostHeader) return null;
+  const m = hostHeader.match(/^(\[[^\]]+\]|[^:]+)(?::\d+)?$/);
+  return m?.[1]?.toLowerCase() ?? null;
+}
+
+/** Reject DNS-rebinding hosts, foreign origins, and mutating requests without the client header. */
+export function localOnly(req: Request, res: Response, next: NextFunction): void {
+  const host = hostname(req.headers.host);
+  if (!host || !LOCAL_HOSTS.has(host)) {
+    res.status(421).json({ error: "Parallax only accepts requests addressed to localhost." });
+    return;
+  }
+  const origin = req.headers.origin;
+  if (origin) {
+    let ok: boolean;
+    try {
+      const o = new URL(origin);
+      ok = (o.protocol === "http:" || o.protocol === "https:") && LOCAL_HOSTS.has(o.hostname === "::1" ? "[::1]" : o.hostname) && o.host === req.headers.host;
+    } catch {
+      ok = false;
+    }
+    if (!ok) {
+      res.status(403).json({ error: "Cross-origin requests are not allowed." });
+      return;
+    }
+  }
+  if (req.method !== "GET" && req.method !== "HEAD" && req.headers["x-parallax-client"] !== "web") {
+    res.status(403).json({ error: "Missing client header." });
+    return;
+  }
+  next();
+}
+
+export function securityHeaders(production: boolean) {
+  return (_req: Request, res: Response, next: NextFunction) => {
+    res.setHeader("X-Content-Type-Options", "nosniff");
+    res.setHeader("Referrer-Policy", "no-referrer");
+    res.setHeader("X-Frame-Options", "DENY");
+    res.setHeader("Cross-Origin-Opener-Policy", "same-origin");
+    res.setHeader("Cross-Origin-Resource-Policy", "same-origin");
+    if (production) {
+      res.setHeader(
+        "Content-Security-Policy",
+        "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'",
+      );
+    }
+    next();
+  };
+}
+
+function zodMessage(err: { issues: { path: PropertyKey[]; message: string }[] }): string {
+  return err.issues.map((i) => `${i.path.map(String).join(".") || "input"}: ${i.message}`).join("; ");
+}
+
+export function createApi(deps: AppDeps) {
+  const api = express.Router();
+  const active = new Map<string, AbortController>();
+  const createClient = deps.createClient ?? ((apiKey: string) => new OlostepClient({ apiKey, timeoutMs: deps.timeoutMs }));
+
+  api.use(localOnly);
+  api.use(express.json({ limit: "300kb" }));
+
+  const loadRun = async (req: Request, res: Response): Promise<Run | null> => {
+    const id = String(req.params.id ?? "");
+    if (!isRunId(id)) {
+      res.status(400).json({ error: "Invalid run id." });
+      return null;
+    }
+    const run = await deps.store.get(id);
+    if (!run) res.status(404).json({ error: "Run not found." });
+    return run;
+  };
+
+  api.get("/health", (_req, res) => {
+    res.json({ ok: true, olostepConfigured: !!deps.getApiKey(), defaults: deps.defaults, activeRuns: [...active.keys()] });
+  });
+
+  api.get("/credits", async (_req, res) => {
+    const key = deps.getApiKey();
+    if (!key) return void res.status(503).json({ error: "OLOSTEP_API_KEY is not configured on the server.", code: "missing_credentials" });
+    try {
+      res.json(await createClient(key).credits());
+    } catch (err) {
+      res.status(502).json({ error: (err as Error).message });
+    }
+  });
+
+  api.get("/runs", async (_req, res) => {
+    res.json(await deps.store.list());
+  });
+
+  api.post("/runs", async (req, res) => {
+    const parsed = ProductInputSchema.safeParse(req.body);
+    if (!parsed.success) return void res.status(400).json({ error: zodMessage(parsed.error) });
+    const key = deps.getApiKey();
+    if (!key) {
+      return void res.status(503).json({
+        error: "Live research requires OLOSTEP_API_KEY in the server's .env file. Parallax does not substitute simulated results.",
+        code: "missing_credentials",
+      });
+    }
+    if (active.size >= 1) return void res.status(409).json({ error: "A research run is already in progress. Wait for it to finish or cancel it." });
+    let client: OlostepClient;
+    try {
+      client = createClient(key);
+    } catch (err) {
+      return void res.status(503).json({ error: (err as OlostepError).message });
+    }
+    const run = newRun(parsed.data, deps.defaults);
+    await deps.store.save(run);
+    const controller = new AbortController();
+    active.set(run.id, controller);
+    void executeRun(run, { store: deps.store, client, defaults: deps.defaults, ...(deps.retryDelayMs !== undefined ? { retryDelayMs: deps.retryDelayMs } : {}) }, controller)
+      .catch((e) => console.error("run crashed", e))
+      .finally(() => active.delete(run.id));
+    res.status(202).json({ id: run.id });
+  });
+
+  api.get("/runs/:id", async (req, res) => {
+    const run = await loadRun(req, res);
+    if (run) res.json(run);
+  });
+
+  api.post("/runs/:id/cancel", async (req, res) => {
+    const id = String(req.params.id);
+    const c = active.get(id);
+    if (!c) return void res.status(409).json({ error: "Run is not active." });
+    c.abort();
+    res.json({ ok: true });
+  });
+
+  api.patch("/runs/:id/profile", async (req, res) => {
+    const run = await loadRun(req, res);
+    if (!run) return;
+    if (active.has(run.id)) return void res.status(409).json({ error: "Cannot edit while research is running." });
+    const parsed = ProfilePatchSchema.safeParse(req.body);
+    if (!parsed.success || !run.profile) return void res.status(400).json({ error: parsed.success ? "No profile." : zodMessage(parsed.error) });
+    const p = run.profile;
+    for (const field of ["purpose", "audience", "objectives", "philosophy", "constraints"] as const) {
+      const value = parsed.data[field];
+      if (value === undefined) continue;
+      const kept: Statement[] = p[field].filter((s) => s.origin !== "user");
+      p[field] = value ? [{ text: cleanText(value, 2_000), origin: "user", evidenceIds: [] }, ...kept] : kept;
+    }
+    run.updatedAt = new Date().toISOString();
+    await deps.store.save(run);
+    res.json(run);
+  });
+
+  api.post("/runs/:id/recommendations/:rid/review", async (req, res) => {
+    const run = await loadRun(req, res);
+    if (!run) return;
+    if (active.has(run.id)) return void res.status(409).json({ error: "Wait for research to finish before reviewing." });
+    const rec = run.recommendations.find((r) => r.id === req.params.rid);
+    if (!rec) return void res.status(404).json({ error: "Recommendation not found." });
+    const parsed = ReviewPatchSchema.safeParse(req.body);
+    if (!parsed.success) return void res.status(400).json({ error: zodMessage(parsed.error) });
+    rec.review = { status: parsed.data.status, note: cleanText(parsed.data.note, 2_000), reviewedAt: parsed.data.status === "pending" ? null : new Date().toISOString() };
+    run.updatedAt = new Date().toISOString();
+    await deps.store.save(run);
+    res.json(rec);
+  });
+
+  const send = (res: Response, format: unknown, base: string, json: unknown, md: () => string) => {
+    if (format === "md") {
+      res.setHeader("Content-Type", "text/markdown; charset=utf-8");
+      res.setHeader("Content-Disposition", `attachment; filename="${base}.md"`);
+      res.send(md());
+    } else {
+      res.setHeader("Content-Disposition", `attachment; filename="${base}.json"`);
+      res.type("application/json").send(JSON.stringify(json, null, 2));
+    }
+  };
+
+  api.get("/runs/:id/packs", async (req, res) => {
+    const run = await loadRun(req, res);
+    if (!run) return;
+    const packs = approvedPacks(run);
+    if (!packs.length) return void res.status(404).json({ error: "No approved recommendations. Approve at least one in Decisions." });
+    send(res, req.query.format, `parallax-${run.id}-execution-packs`, { schema: "parallax.execution-pack-bundle/v1", runId: run.id, packs },
+      () => packs.map(packToMarkdown).join("\n---\n\n"));
+  });
+
+  api.get("/runs/:id/packs/:rid", async (req, res) => {
+    const run = await loadRun(req, res);
+    if (!run) return;
+    const rec = run.recommendations.find((r) => r.id === req.params.rid);
+    if (!rec) return void res.status(404).json({ error: "Recommendation not found." });
+    if (rec.review.status !== "approved") return void res.status(403).json({ error: "Only human-approved recommendations can be exported as execution packs." });
+    const pack = buildPack(run, rec);
+    send(res, req.query.format, `parallax-${run.id}-${rec.id}`, pack, () => packToMarkdown(pack));
+  });
+
+  api.get("/runs/:id/export", async (req, res) => {
+    const run = await loadRun(req, res);
+    if (!run) return;
+    res.setHeader("Content-Disposition", `attachment; filename="parallax-${run.id}-research.json"`);
+    res.type("application/json").send(JSON.stringify({ schema: "parallax.research-run/v1", ...run }, null, 2));
+  });
+
+  api.use((err: Error & { type?: string }, _req: Request, res: Response, _next: NextFunction) => {
+    if (err.type === "entity.too.large") return void res.status(413).json({ error: "Request body too large." });
+    if (err.type === "entity.parse.failed") return void res.status(400).json({ error: "Invalid JSON body." });
+    console.error(err);
+    res.status(500).json({ error: "Internal server error." });
+  });
+
+  return api;
+}
+
+export function createApp(deps: AppDeps, production = false) {
+  const app = express();
+  app.disable("x-powered-by");
+  app.use(securityHeaders(production));
+  app.use("/api", createApi(deps));
+  return app;
+}
