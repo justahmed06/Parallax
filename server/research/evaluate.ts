@@ -128,8 +128,8 @@ export async function evaluate(ctx: RunContext): Promise<void> {
       const returned = sources.includes(u);
       evidenceIds.push(
         ctx.registry.add({
-          url: u, title: "Source cited by Olostep Answers", sourceType: "provider_answer", provider: "olostep.answers",
-          retrievedAt: new Date().toISOString(), passage: statement, subject: run.input.name, subjectKind: "market",
+          url: u, title: "Source cited by Olostep Answers (citation, not an excerpt)", sourceType: "provider_answer", provider: "olostep.answers",
+          retrievedAt: new Date().toISOString(), passage: `Cited by the provider in support of: ${statement}`, subject: run.input.name, subjectKind: "market",
           retrievalStatus: "provider_attributed", grounding: returned ? "provider_attributed" : "ungrounded", classification: "inference",
           limitations: [returned ? "Provider-cited; page not inspected by Parallax at synthesis time." : "URL was not among the provider's returned sources."],
         }),

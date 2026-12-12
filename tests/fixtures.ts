@@ -52,40 +52,37 @@ export function mockFetch(overrides: Partial<Record<string, Handler>> = {}): { f
     "https://reviews.example/cert-tools": REVIEW_PAGE,
   };
 
+  // Mirrors the live llm_extract contract: flat arrays of verbatim quotes per capability key.
+  const K = { d1: "d1_bulk_certificate_generation", d2: "d2_email_delivery", d3: "d3_visual_template_editor", d4: "d4_offline_operation" };
+  const q = (k: string, support: string[], negate: string[] = []) => ({ [`${k}_supporting_quotes`]: support, [`${k}_non_support_quotes`]: negate });
   const extraction = (url: string) => {
     if (url.includes("acme")) {
       return {
         product_summary: "Desktop app for bulk certificates with Gmail delivery.",
         target_audience: "",
-        capabilities: {
-          d1: { status: "supported", evidence_quote: "Bulk certificate generation from Excel or CSV files." },
-          d2: { status: "supported", evidence_quote: "Sends each certificate as a PDF attachment via the Gmail API." },
-          d3: { status: "not_mentioned", evidence_quote: "" },
-          d4: { status: "supported", evidence_quote: "Works fully offline except for email delivery." },
-        },
+        ...q(K.d1, ["Bulk certificate generation from Excel or CSV files."]),
+        ...q(K.d2, ["Sends each certificate as a PDF attachment via the Gmail API."]),
+        ...q(K.d3, []),
+        ...q(K.d4, ["Works fully offline except for email delivery."]),
         limitations_quotes: ["Currently supports Windows 10 and later only."],
       };
     }
     if (url.includes("certomatic")) {
       return {
         product_summary: "Online certificate designer.",
-        capabilities: {
-          d1: { status: "supported", evidence_quote: "Generate thousands of certificates from a Google Sheet in seconds." },
-          d2: { status: "supported", evidence_quote: "Email delivery is built in, with open tracking for every recipient." },
-          d3: { status: "supported", evidence_quote: "design certificates in a drag-and-drop editor" },
-          // Hallucinated quote — must be rejected by grounding:
-          d4: { status: "supported", evidence_quote: "CertoMatic works completely offline on any device." },
-        },
+        ...q(K.d1, ["Generate thousands of certificates from a Google Sheet in seconds."]),
+        ...q(K.d2, ["Email delivery is built in, with open tracking for every recipient."]),
+        ...q(K.d3, ["design certificates in a drag-and-drop editor"]),
+        // Hallucinated quote — must be rejected by grounding:
+        ...q(K.d4, ["CertoMatic works completely offline on any device."]),
       };
     }
     return {
       product_summary: "CLI certificate generator.",
-      capabilities: {
-        d1: { status: "supported", evidence_quote: "Reads a CSV file and outputs PDF certificates using a template." },
-        d2: { status: "not_supported", evidence_quote: "It does not send email." },
-        d3: { status: "not_mentioned", evidence_quote: "" },
-        d4: { status: "not_mentioned", evidence_quote: "" },
-      },
+      ...q(K.d1, ["Reads a CSV file and outputs PDF certificates using a template."]),
+      ...q(K.d2, [], ["It does not send email."]),
+      ...q(K.d3, []),
+      ...q(K.d4, []),
     };
   };
 

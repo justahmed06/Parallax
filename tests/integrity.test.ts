@@ -1,29 +1,39 @@
 import { describe, expect, it } from "vitest";
 import { computeScore, confidenceFrom, priorityOf } from "../server/decisions/scoring.js";
 import { EvidenceRegistry } from "../server/research/evidence.js";
-import { cellFromExtraction } from "../server/research/investigate.js";
+import { capabilityKey, cellFromQuotes, extractionSchema } from "../server/research/investigate.js";
 
 const page = "Our app supports SSO via SAML for enterprise teams. It does not support offline mode.";
 const dim = { id: "D1", name: "SSO", description: "Single sign-on" };
-const run = (status: string, quote: string, sourceType: "competitor_site" | "repository" = "competitor_site") =>
-  cellFromExtraction({ entityId: "C1", dimension: dim, status, quote, page, sourceType, addEvidence: () => "E01" }).cell;
+const cell = (supporting: string[], negating: string[] = [], sourceType: "competitor_site" | "repository" = "competitor_site") =>
+  cellFromQuotes({ entityId: "C1", dimension: dim, supporting, negating, page, sourceType, addEvidence: () => "E01" }).cell;
 
 describe("unknown versus absent", () => {
-  it("treats not-mentioned capabilities as unknown, never absent", () => {
-    expect(run("not_mentioned", "").status).toBe("unknown");
+  it("treats capabilities with no quotes as unknown, never absent", () => {
+    expect(cell([]).status).toBe("unknown");
   });
-  it("marks absent only with a grounded explicit statement", () => {
-    expect(run("not_supported", "It does not support offline mode.").status).toBe("absent");
-    expect(run("not_supported", "Offline mode was removed in 2021 by the vendor").status).toBe("unknown");
+  it("marks absent only with a grounded explicit non-support statement", () => {
+    expect(cell([], ["It does not support offline mode."]).status).toBe("absent");
+    expect(cell([], ["Offline mode was removed in 2021 by the vendor"]).status).toBe("unknown");
   });
-  it("downgrades claims whose quotes cannot be found in the page", () => {
-    const c = run("supported", "Supports SCIM provisioning for every identity provider");
-    expect(c.status).toBe("unknown");
-    expect(c.note).toMatch(/could not be located/);
+  it("rejects quotes that cannot be found in the page", () => {
+    const c = cellFromQuotes({ entityId: "C1", dimension: dim, supporting: ["Supports SCIM provisioning for every identity provider"], negating: [], page, sourceType: "competitor_site", addEvidence: () => "E01" });
+    expect(c.cell.status).toBe("unknown");
+    expect(c.quotesChecked).toBe(1);
+    expect(c.quotesGrounded).toBe(0);
+    expect(c.cell.note).toMatch(/could not be located/);
   });
   it("distinguishes vendor marketing claims from repository documentation", () => {
-    expect(run("supported", "Our app supports SSO via SAML for enterprise teams.").status).toBe("claimed");
-    expect(run("supported", "Our app supports SSO via SAML for enterprise teams.", "repository").status).toBe("confirmed");
+    expect(cell(["Our app supports SSO via SAML for enterprise teams."]).status).toBe("claimed");
+    expect(cell(["Our app supports SSO via SAML for enterprise teams."], [], "repository").status).toBe("confirmed");
+  });
+  it("marks partial when the page both describes and limits a capability", () => {
+    expect(cell(["Our app supports SSO via SAML for enterprise teams."], ["It does not support offline mode."]).status).toBe("partial");
+  });
+  it("builds a schema with descriptive per-capability quote arrays", () => {
+    const schema = extractionSchema([dim]) as { properties: Record<string, unknown> };
+    expect(capabilityKey(dim)).toBe("d1_sso");
+    expect(Object.keys(schema.properties)).toEqual(expect.arrayContaining(["d1_sso_supporting_quotes", "d1_sso_non_support_quotes"]));
   });
 });
 

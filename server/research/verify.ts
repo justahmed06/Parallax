@@ -11,14 +11,22 @@ export const SUPPORT_THRESHOLD = 0.35;
 export const RETRIEVAL_THRESHOLD = 0.5;
 const MAX_INDEPENDENT_RETRIEVALS = 3;
 
-/** Best-matching sentence in a page for a statement. */
+export const RETRIEVAL_PARTIAL_THRESHOLD = 0.3;
+
+/** Best-matching passage (window of up to 3 consecutive sentences) in a page for a statement. */
 export function bestPassage(statement: string, page: string): { passage: string; support: number } {
+  const sentences = page
+    .split(/(?<=[.!?])\s+|\n+/)
+    .map((raw) => cleanText(raw, 400))
+    .filter((t) => t.length >= 20);
   let best = { passage: "", support: 0 };
-  for (const raw of page.split(/(?<=[.!?])\s+|\n+/)) {
-    const s = cleanText(raw, 500);
-    if (s.length < 30) continue;
-    const support = termSupport(statement, s);
-    if (support > best.support) best = { passage: s, support };
+  for (let i = 0; i < sentences.length; i++) {
+    for (let w = 1; w <= 3 && i + w <= sentences.length; w++) {
+      const passage = sentences.slice(i, i + w).join(" ");
+      if (passage.length < 30) continue;
+      const support = termSupport(statement, passage);
+      if (support > best.support + 0.001) best = { passage: cleanText(passage, 600), support };
+    }
   }
   return best;
 }
@@ -146,8 +154,17 @@ export async function verify(ctx: RunContext, stats: InvestigationStats): Promis
             s.finding.evidenceIds.push(id);
             s.finding.verification = { status: "supported", method: "Independent retrieval + lexical check", detail: `Source retrieved by Parallax; passage ${id} shares ${Math.round(best.support * 100)}% of key terms.` };
           }
+        } else if (s.finding && best.support >= RETRIEVAL_PARTIAL_THRESHOLD) {
+          const id = registry.add({
+            url, title: page.title ?? url, sourceType: "third_party_page", provider: "olostep.scrape", retrievedAt: new Date().toISOString(),
+            passage: best.passage, subject: t.evidence[0]?.subject ?? run.input.name, subjectKind: t.evidence[0]?.subjectKind ?? "market",
+            retrievalStatus: "retrieved", grounding: "verbatim", classification: "observed",
+            limitations: [`Closest passage in the independently retrieved source; shares only ${Math.round(best.support * 100)}% of the claim's key terms.`],
+          });
+          s.finding.evidenceIds.push(id);
+          s.finding.verification = { status: "partially_supported", method: "Independent retrieval + lexical check", detail: `Source retrieved by Parallax; closest passage ${id} shares ${Math.round(best.support * 100)}% of key terms — the claim goes beyond what the page clearly states.` };
         } else if (s.finding) {
-          s.finding.verification = { status: "unsupported", method: "Independent retrieval + lexical check", detail: "Cited source was retrieved but no passage clearly supports the claim." };
+          s.finding.verification = { status: "unsupported", method: "Independent retrieval + lexical check", detail: `Cited source was retrieved but its closest passage shares only ${Math.round(best.support * 100)}% of the claim's key terms.` };
           s.finding.classification = "assumption";
         }
       }

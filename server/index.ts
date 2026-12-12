@@ -35,7 +35,12 @@ if (production) {
   app.use(vite.middlewares);
 }
 
-app.listen(config.port, config.host, () => {
+// Express 5 passes listen errors (e.g. EADDRINUSE) to this callback instead of throwing.
+app.listen(config.port, config.host, (error?: Error) => {
+  if (error) {
+    console.error(`Parallax could not start on ${config.host}:${config.port}: ${error.message}`);
+    process.exit(1);
+  }
   console.info(`Parallax ${production ? "(production)" : "(development)"} — http://${config.host === "127.0.0.1" ? "localhost" : config.host}:${config.port}`);
   console.info(`Olostep API key: ${config.olostepKey ? "configured" : "NOT configured — set OLOSTEP_API_KEY in .env"}`);
   if (!["127.0.0.1", "localhost", "::1"].includes(config.host)) {

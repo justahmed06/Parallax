@@ -4,86 +4,100 @@ import type { RunContext } from "./context.js";
 import { BudgetExceededError, CancelledError } from "./gateway.js";
 import { cleanText, githubReadmeUrl, groundQuote, hostOf } from "./text.js";
 
-export function extractionSchema(dimensions: Dimension[]): Record<string, unknown> {
-  const capability = (d: Dimension) => ({
-    type: "object",
-    description: `Capability "${d.name}": ${d.description}. Judge ONLY from this page's text.`,
-    properties: {
-      status: { type: "string", enum: ["supported", "partial", "not_supported", "not_mentioned"], description: "not_supported only if the page explicitly says so; otherwise not_mentioned." },
-      evidence_quote: { type: "string", description: "Exact sentence copied verbatim from the page that justifies the status. Empty if not_mentioned." },
-    },
-    required: ["status", "evidence_quote"],
-  });
-  return {
-    type: "object",
-    properties: {
-      product_summary: { type: "string", description: "One-sentence summary of what this product does, from the page." },
-      target_audience: { type: "string", description: "Who the page says the product is for. Empty if not stated." },
-      pricing_quote: { type: "string", description: "Verbatim pricing statement from the page, or empty." },
-      capabilities: {
-        type: "object",
-        properties: Object.fromEntries(dimensions.map((d) => [d.id.toLowerCase(), capability(d)])),
-        required: dimensions.map((d) => d.id.toLowerCase()),
-      },
-      limitations_quotes: { type: "array", items: { type: "string" }, description: "Verbatim sentences stating limitations, requirements or known issues." },
-    },
-    required: ["product_summary", "capabilities"],
-  };
+/** Descriptive property key: the extractor relies on key names, so opaque keys like "d1" yield "not_mentioned". */
+export function capabilityKey(d: Dimension): string {
+  const slug = d.name.toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_|_$/g, "").slice(0, 48);
+  return `${d.id.toLowerCase()}_${slug || "capability"}`;
 }
 
-interface Extracted {
-  product_summary?: unknown;
-  target_audience?: unknown;
-  pricing_quote?: unknown;
-  capabilities?: Record<string, { status?: unknown; evidence_quote?: unknown }>;
-  limitations_quotes?: unknown;
+/**
+ * Extraction schema. The extractor is asked only to LOCATE verbatim sentences per capability (flat string arrays,
+ * which Olostep's llm_extract fills reliably). Parallax then decides cell status deterministically from grounded quotes.
+ */
+export function extractionSchema(dimensions: Dimension[]): Record<string, unknown> {
+  const props: Record<string, unknown> = {
+    product_summary: { type: "string", description: "One-sentence summary of what this product does, from the page." },
+    target_audience: { type: "string", description: "Who the page says the product is for. Empty if not stated." },
+    limitations_quotes: { type: "array", items: { type: "string" }, description: "Verbatim sentences stating limitations, requirements or known issues." },
+  };
+  for (const d of dimensions) {
+    const k = capabilityKey(d);
+    props[`${k}_supporting_quotes`] = {
+      type: "array",
+      items: { type: "string" },
+      description: `Up to 2 sentences copied verbatim from the page that describe ${d.name} (${d.description}), including equivalent functionality under other names. Empty array if the page does not describe it.`,
+    };
+    props[`${k}_non_support_quotes`] = {
+      type: "array",
+      items: { type: "string" },
+      description: `Sentences copied verbatim from the page that explicitly say ${d.name} is NOT supported or not available. Usually empty.`,
+    };
+  }
+  return { type: "object", properties: props, required: ["product_summary"] };
+}
+
+type Extracted = Record<string, unknown>;
+
+export function quoteList(v: unknown): string[] {
+  return Array.isArray(v) ? v.filter((q): q is string => typeof q === "string" && q.trim().length > 0).slice(0, 3) : typeof v === "string" && v.trim() ? [v] : [];
 }
 
 export interface CellDraft {
   cell: MatrixCell;
-  quoteChecked: boolean;
-  quoteGrounded: boolean;
+  quotesChecked: number;
+  quotesGrounded: number;
 }
 
 /**
- * Map one extracted capability to a matrix cell, enforcing evidence integrity:
- * a status other than "unknown" requires a quote located in the retrieved page text.
+ * Deterministic cell status from extracted quotes. Only quotes located in the retrieved page count:
+ * grounded supporting quote → confirmed (repository docs) / claimed (vendor page); grounded explicit non-support → absent;
+ * otherwise unknown (missing evidence is never treated as absence).
  */
-export function cellFromExtraction(params: {
+export function cellFromQuotes(params: {
   entityId: string;
   dimension: Dimension;
-  status: string;
-  quote: string;
+  supporting: string[];
+  negating: string[];
   page: string;
   sourceType: SourceType;
   addEvidence: (quote: string, grounding: "verbatim" | "near_verbatim", classification: ClaimClass) => string;
 }): CellDraft {
-  const { entityId, dimension, status, quote, page, sourceType } = params;
+  const { entityId, dimension, page, sourceType } = params;
   const base = { entityId, dimensionId: dimension.id };
-  if (status === "not_mentioned" || !["supported", "partial", "not_supported"].includes(status)) {
-    return { cell: { ...base, status: "unknown", evidenceIds: [], note: "Not mentioned in the retrieved page. Missing evidence is not proof of absence." }, quoteChecked: false, quoteGrounded: false };
-  }
-  const grounding = quote ? groundQuote(quote, page) : "too_short";
-  if (grounding !== "verbatim" && grounding !== "near_verbatim") {
-    return {
-      cell: { ...base, status: "unknown", evidenceIds: [], note: `Extractor reported "${status}" but its quote could not be located in the retrieved page; downgraded to unknown.` },
-      quoteChecked: true,
-      quoteGrounded: false,
-    };
-  }
+  let checked = 0;
+  let grounded = 0;
+  const locate = (quotes: string[]) =>
+    quotes
+      .map((q) => {
+        checked++;
+        const g = groundQuote(q, page);
+        if (g === "verbatim" || g === "near_verbatim") {
+          grounded++;
+          return { q, g };
+        }
+        return null;
+      })
+      .filter((x): x is { q: string; g: "verbatim" | "near_verbatim" } => !!x);
+  const support = locate(params.supporting);
+  const negate = locate(params.negating);
   const selfDocumenting = sourceType === "repository";
-  const classification: ClaimClass = status === "not_supported" ? "observed" : selfDocumenting ? "observed" : "vendor_claim";
-  const id = params.addEvidence(quote, grounding, classification);
-  let cellStatus: CellStatus;
-  if (status === "not_supported") cellStatus = "absent";
-  else if (status === "partial") cellStatus = "partial";
-  else cellStatus = selfDocumenting ? "confirmed" : "claimed";
-  const note =
-    cellStatus === "absent" ? "Page explicitly states this is not supported."
-    : cellStatus === "claimed" ? "Stated on the vendor's own marketing page; not independently tested."
-    : cellStatus === "confirmed" ? "Documented in the project's public repository documentation; not independently tested."
-    : "Page describes limited or partial support.";
-  return { cell: { ...base, status: cellStatus, evidenceIds: [id], note }, quoteChecked: true, quoteGrounded: true };
+  const rejected = checked - grounded;
+
+  if (support.length) {
+    const ids = support.slice(0, 2).map((s) => params.addEvidence(s.q, s.g, selfDocumenting ? "observed" : "vendor_claim"));
+    const status: CellStatus = selfDocumenting ? "confirmed" : "claimed";
+    const note = (selfDocumenting ? "Documented in the project's public repository documentation; not independently tested." : "Stated on the vendor's own page; not independently tested.")
+      + (negate.length ? " The page also contains a statement limiting this capability." : "");
+    return { cell: { ...base, status: negate.length ? "partial" : status, evidenceIds: ids, note: negate.length ? `Page both describes and limits this capability. ${note}` : note }, quotesChecked: checked, quotesGrounded: grounded };
+  }
+  if (negate.length) {
+    const id = params.addEvidence(negate[0]!.q, negate[0]!.g, "observed");
+    return { cell: { ...base, status: "absent", evidenceIds: [id], note: "Page explicitly states this is not supported." }, quotesChecked: checked, quotesGrounded: grounded };
+  }
+  const note = rejected
+    ? `Extractor returned ${rejected} quote(s) that could not be located in the retrieved page; treated as unknown.`
+    : "Not described in the retrieved page. Missing evidence is not proof of absence.";
+  return { cell: { ...base, status: "unknown", evidenceIds: [], note }, quotesChecked: checked, quotesGrounded: grounded };
 }
 
 async function extract(ctx: RunContext, url: string, purpose: string): Promise<ScrapeResult> {
@@ -142,12 +156,12 @@ export async function investigate(ctx: RunContext): Promise<InvestigationStats> 
         if (competitor && summary) competitor.note = `Self-description (AI-extracted, paraphrase): ${summary}`;
 
         for (const d of run.dimensions) {
-          const raw = data.capabilities?.[d.id.toLowerCase()] ?? {};
-          const draft = cellFromExtraction({
+          const k = capabilityKey(d);
+          const draft = cellFromQuotes({
             entityId: t.entityId,
             dimension: d,
-            status: typeof raw.status === "string" ? raw.status : "not_mentioned",
-            quote: typeof raw.evidence_quote === "string" ? raw.evidence_quote : "",
+            supporting: quoteList(data[`${k}_supporting_quotes`]),
+            negating: quoteList(data[`${k}_non_support_quotes`]),
             page: page.markdown,
             sourceType: t.sourceType,
             addEvidence: (quote, grounding, classification) =>
@@ -157,10 +171,10 @@ export async function investigate(ctx: RunContext): Promise<InvestigationStats> 
                 limitations: [limitation, `Relevant to: ${d.name}.`, grounding === "near_verbatim" ? "Quote matched approximately (≥85% of terms)." : "Quote located verbatim in page text."],
               }),
           });
-          if (draft.quoteChecked) stats.quotesChecked++;
-          if (draft.quoteGrounded) stats.quotesGrounded++;
+          stats.quotesChecked += draft.quotesChecked;
+          stats.quotesGrounded += draft.quotesGrounded;
           cells.push(draft.cell);
-          if (competitor && draft.cell.evidenceIds[0] && !competitor.evidenceIds.includes(draft.cell.evidenceIds[0])) competitor.evidenceIds.push(draft.cell.evidenceIds[0]);
+          for (const id of draft.cell.evidenceIds) if (competitor && !competitor.evidenceIds.includes(id)) competitor.evidenceIds.push(id);
         }
 
         // Limitations stated on page (grounded only)

@@ -166,7 +166,8 @@ export async function discover(ctx: RunContext): Promise<void> {
   run.dimensions = dims;
 
   // 2) Independent corroboration (Search)
-  const query = `${category || input.name} software alternatives`.slice(0, 200);
+  const subject = (category || input.name).replace(/\s+(software|tools?|platforms?|apps?|solutions?)\s*$/i, "").trim();
+  const query = `${subject} software alternatives`.slice(0, 200);
   let search: SearchResult | null = null;
   try {
     ctx.progress("discover", `Searching the web: "${query}"…`);
