@@ -1,0 +1,24 @@
+# Secrets
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# Dependencies & build
+node_modules/
+dist/
+coverage/
+*.tsbuildinfo
+
+# Local data (research runs may contain retrieved third-party content)
+data/
+!data/.gitkeep
+
+# Tooling / OS
+.vite/
+.DS_Store
+Thumbs.db
+*.log
+.claude/settings.local.json
+references/
