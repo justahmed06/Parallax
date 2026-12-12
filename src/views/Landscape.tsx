@@ -2,6 +2,7 @@ import { useContext } from "react";
 import type { Run } from "../../shared/schemas";
 import { Badge, CELL_META, EmptyState, EvidenceContext, EvidenceRefs, SafeLink, SectionHeading } from "../components/ui";
 
+
 const KIND_LABEL = { direct: "Direct", indirect: "Indirect", open_source: "Open source", alternative_approach: "Alternative approach", general_purpose: "General-purpose tool" } as const;
 const CORROB = {
   search_and_answer: { label: "Corroborated by search", tone: "emerald" },
@@ -15,32 +16,34 @@ export function Landscape({ run }: { run: Run }) {
   const columns = [{ id: "product", name: run.input.name, self: true }, ...run.competitors.filter((c) => c.investigation !== "not_selected").map((c) => ({ id: c.id, name: c.name, self: false }))];
 
   return (
-    <div className="space-y-14">
+    <div className="min-w-0 space-y-14">
       <section>
-        <SectionHeading eyebrow="Competitive landscape" title="The ecosystem">
+        <SectionHeading eyebrow="Competitive landscape" title="The ecosystem" as="h1">
           Parallax found these entities itself, using Olostep Answers for landscape synthesis and Olostep Search for independent corroboration. A
-          bounded number were selected for structured investigation.
+          bounded number were selected for structured investigation, one page each. General-purpose tools are listed for context but not investigated.
         </SectionHeading>
         {run.competitors.length === 0 ? (
           <EmptyState title="No competitors identified">Discovery returned no competitors with supporting sources. See the research gaps on the Overview.</EmptyState>
         ) : (
           <ul className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
             {run.competitors.map((c) => (
-              <li key={c.id} className={`panel flex flex-col p-5 ${c.investigation === "investigated" ? "" : "opacity-80"}`}>
-                <div className="flex items-start justify-between gap-3">
-                  <div>
-                    <p className="font-mono text-[0.66rem] text-gold">{c.id} · {KIND_LABEL[c.kind]}</p>
-                    <h3 className="display mt-1 text-2xl text-ivory">{c.name}</h3>
+              <li key={c.id} className="panel flex min-w-0 flex-col p-5">
+                <div className="flex flex-wrap items-start justify-between gap-x-3 gap-y-2">
+                  <div className="min-w-0">
+                    <p className="font-mono text-[0.66rem] text-gold-bright">{c.id} · {KIND_LABEL[c.kind]}</p>
+                    <h3 className="display mt-1 text-2xl text-ivory [overflow-wrap:anywhere]">{c.name}</h3>
                   </div>
                   <Badge tone={c.investigation === "investigated" ? "emerald" : c.investigation === "failed" ? "crimson" : "sage"}>
                     {c.investigation === "investigated" ? "Investigated" : c.investigation === "failed" ? "Retrieval failed" : "Not selected"}
                   </Badge>
                 </div>
-                <SafeLink url={c.url} className="mt-1 break-all font-mono text-xs text-sage">{c.url ?? "No URL"}</SafeLink>
+                <SafeLink url={c.url} className="mt-1 font-mono text-xs text-sage">{c.url ?? "No URL"}</SafeLink>
                 <p className="mt-3 text-sm leading-relaxed text-sage">{c.relevance}</p>
                 {c.note && <p className="mt-2 text-xs italic leading-relaxed text-sage-dim">{c.note}</p>}
                 <div className="mt-auto flex flex-wrap items-center gap-2 pt-4">
                   <Badge tone={CORROB[c.corroboration].tone}>{CORROB[c.corroboration].label}</Badge>
+                  {c.provisional && <Badge tone="amber" title="Found only by AI synthesis; not corroborated by an independent source">Provisional</Badge>}
+                  {c.pagesInvestigated !== undefined && <Badge tone="sage">{c.pagesInvestigated} page{c.pagesInvestigated === 1 ? "" : "s"} read</Badge>}
                   <EvidenceRefs ids={c.evidenceIds.slice(0, 6)} />
                 </div>
               </li>
@@ -51,8 +54,9 @@ export function Landscape({ run }: { run: Run }) {
 
       <section>
         <SectionHeading eyebrow="Comparative intelligence" title="Capability matrix">
-          A cell is marked only when the extractor's quote was found in the page Parallax retrieved. "Unknown" means no evidence was found. It does not
-          mean the capability is absent. Select a cell to read its evidence.
+          A cell is marked only when a passage was located in the retrieved page and judged relevant to that capability, with its polarity and any
+          limits or conditions checked. "Unknown" means no qualifying evidence was found; it does not mean the capability is absent. Select a cell to
+          read its evidence.
         </SectionHeading>
         <div className="mb-4 flex flex-wrap gap-x-5 gap-y-2" aria-label="Legend">
           {Object.entries(CELL_META).map(([k, m]) => (
@@ -92,6 +96,7 @@ export function Landscape({ run }: { run: Run }) {
                       const first = cell?.evidenceIds[0];
                       return (
                         <td key={c.id} className={`px-3 py-3 align-top ${c.self ? "bg-emerald/[0.03]" : ""}`}>
+                          {cell?.status === "disputed" && <span className="sr-only">Disputed: supporting {cell.supportingEvidenceIds?.join(", ")}, limiting {cell.limitingEvidenceIds?.join(", ")}</span>}
                           {first ? (
                             <button type="button" onClick={() => open(first)} className="text-left" title={cell?.note} aria-label={`${c.name}, ${d.name}: ${meta.label}. Open evidence ${first}`}>
                               <Badge tone={meta.tone}>{meta.glyph} {meta.label}</Badge>

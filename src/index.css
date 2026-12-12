@@ -1,52 +1,109 @@
 @import "tailwindcss";
 
+/*
+ * Parallax design tokens.
+ * Semantic variables (--px-*) carry the theme; Tailwind colour names map onto them, so a future light theme only needs another
+ * [data-theme] block. Only the dark theme ships. Contrast of every text token against the most luminous surface composite is
+ * documented in docs/DESIGN.md (WCAG 2.2 AA).
+ */
+:root,
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  /* Palette */
+  --px-obsidian: #101512;
+  --px-forest: #19211d;
+  --px-emerald: #36b87a;
+  --px-gold: #b49a65;
+  --px-ivory: #f2efe6;
+  --px-sage: #a3b0a7;
+  --px-crimson: #c65d60;
+
+  /* Roles */
+  --px-bg: var(--px-obsidian);
+  --px-text-1: var(--px-ivory);
+  --px-text-2: var(--px-sage);
+  --px-text-3: #93a097;
+  --px-accent: var(--px-emerald);
+  --px-accent-strong: #45c88a;
+  --px-heritage: var(--px-gold);
+  --px-heritage-text: #c9b07c;
+  --px-caution: #d2a85a;
+  --px-danger: var(--px-crimson);
+  --px-danger-text: #e48b8e;
+  --px-line: rgb(242 239 230 / 0.09);
+  --px-line-strong: rgb(242 239 230 / 0.17);
+
+  /* Material hierarchy: smoked crystal, from ambient to raised */
+  --px-glass-0: rgb(16 21 18 / 0.55);   /* chrome strips */
+  --px-glass-1: rgb(22 29 25 / 0.74);   /* floating navigation */
+  --px-glass-2: rgb(25 33 29 / 0.82);   /* content panels */
+  --px-glass-3: rgb(31 41 36 / 0.94);   /* dialogs, popovers */
+  --px-well: rgb(10 13 11 / 0.55);      /* inset wells: inputs, code */
+  --px-blur-1: 22px;
+  --px-blur-2: 14px;
+  --px-highlight: inset 0 1px 0 rgb(242 239 230 / 0.06);
+  --px-shadow-1: 0 24px 60px -32px rgb(0 0 0 / 0.85);
+  --px-shadow-3: 0 40px 120px -40px rgb(0 0 0 / 0.95);
+
+  --px-radius-s: 8px;
+  --px-radius-m: 12px;
+  --px-radius-l: 18px;
+  --px-ease: cubic-bezier(0.2, 0.7, 0.2, 1);
+}
+
 @theme {
-  --color-ink: #101512;
-  --color-ink-2: #141a16;
-  --color-surface: #19211d;
-  --color-surface-2: #1f2924;
-  --color-line: #2a3530;
-  --color-line-strong: #3a4740;
-  --color-emerald: #36b87a;
-  --color-emerald-soft: #2a8f5f;
-  --color-gold: #b49a65;
-  --color-gold-bright: #c9b07c;
-  --color-ivory: #f2efe6;
-  --color-sage: #a3b0a7;
-  --color-sage-dim: #8a978e;
-  --color-crimson: #c65d60;
-  --color-crimson-text: #e08487;
-  --color-amber: #d2a85a;
+  --color-ink: var(--px-bg);
+  --color-surface: var(--px-forest);
+  --color-line: var(--px-line);
+  --color-line-strong: var(--px-line-strong);
+  --color-emerald: var(--px-accent);
+  --color-emerald-strong: var(--px-accent-strong);
+  --color-gold: var(--px-heritage);
+  --color-gold-bright: var(--px-heritage-text);
+  --color-ivory: var(--px-text-1);
+  --color-sage: var(--px-text-2);
+  --color-sage-dim: var(--px-text-3);
+  --color-crimson: var(--px-danger);
+  --color-crimson-text: var(--px-danger-text);
+  --color-amber: var(--px-caution);
 
   --font-display: "Cormorant Garamond", "Iowan Old Style", "Palatino Linotype", Palatino, Georgia, serif;
-  --font-sans: "Inter Variable", Inter, "Segoe UI", system-ui, -apple-system, sans-serif;
+  /* Google Sans is used only if installed locally; it is not bundled (licence not established). Inter is the shipped UI face. */
+  --font-sans: "Google Sans", "Inter Variable", Inter, "Segoe UI", system-ui, -apple-system, sans-serif;
   --font-mono: "IBM Plex Mono", ui-monospace, "Cascadia Mono", Consolas, monospace;
 }
 
 @layer base {
   html {
-    background: var(--color-ink);
-    color: var(--color-ivory);
+    background: var(--px-bg);
+    color: var(--px-text-1);
     font-family: var(--font-sans);
     -webkit-font-smoothing: antialiased;
     text-rendering: optimizeLegibility;
+    overflow-x: clip;
   }
   body {
     min-height: 100vh;
+    min-height: 100dvh;
+    overflow-x: clip;
     background:
-      radial-gradient(1200px 600px at 85% -10%, rgb(54 184 122 / 0.07), transparent 60%),
-      radial-gradient(900px 500px at -10% 10%, rgb(180 154 101 / 0.06), transparent 60%),
-      var(--color-ink);
+      radial-gradient(1100px 700px at 88% -12%, rgb(54 184 122 / 0.11), transparent 62%),
+      radial-gradient(800px 620px at -8% 108%, rgb(54 184 122 / 0.06), transparent 60%),
+      radial-gradient(700px 420px at 12% -6%, rgb(180 154 101 / 0.045), transparent 60%),
+      var(--px-bg);
     background-attachment: fixed;
   }
   ::selection {
     background: rgb(54 184 122 / 0.35);
-    color: var(--color-ivory);
+    color: var(--px-text-1);
   }
   :focus-visible {
-    outline: 2px solid var(--color-gold-bright);
+    outline: 2px solid var(--px-heritage-text);
     outline-offset: 2px;
-    border-radius: 4px;
+    border-radius: 6px;
+  }
+  main:focus {
+    outline: none;
   }
   input, textarea, select, button {
     font: inherit;
@@ -54,73 +111,135 @@
   a {
     color: inherit;
   }
+  dialog::backdrop {
+    background: rgb(8 11 9 / 0.7);
+    backdrop-filter: blur(6px);
+  }
 }
 
 @layer components {
-  .glass {
-    background: rgb(25 33 29 / 0.62);
-    backdrop-filter: blur(18px) saturate(140%);
-    -webkit-backdrop-filter: blur(18px) saturate(140%);
-    border: 1px solid rgb(242 239 230 / 0.07);
+  /* Glass levels. Text never sits on a level below glass-2 without an opaque fallback (see @supports). */
+  .glass-0 {
+    background: var(--px-glass-0);
+    backdrop-filter: blur(var(--px-blur-2)) saturate(130%);
+    -webkit-backdrop-filter: blur(var(--px-blur-2)) saturate(130%);
   }
-  .glass-chrome {
-    background: rgb(16 21 18 / 0.95);
-    backdrop-filter: blur(20px) saturate(140%);
-    -webkit-backdrop-filter: blur(20px) saturate(140%);
-    border-bottom: 1px solid rgb(242 239 230 / 0.07);
+  .glass-1 {
+    background: var(--px-glass-1);
+    backdrop-filter: blur(var(--px-blur-1)) saturate(140%);
+    -webkit-backdrop-filter: blur(var(--px-blur-1)) saturate(140%);
+    border: 1px solid var(--px-line);
+    box-shadow: var(--px-highlight), var(--px-shadow-1);
   }
+  .glass,
   .panel {
-    background: var(--color-surface);
-    border: 1px solid var(--color-line);
-    border-radius: 14px;
+    background: var(--px-glass-2);
+    backdrop-filter: blur(var(--px-blur-2)) saturate(135%);
+    -webkit-backdrop-filter: blur(var(--px-blur-2)) saturate(135%);
+    border: 1px solid var(--px-line);
+    border-radius: var(--px-radius-l);
+    box-shadow: var(--px-highlight);
+  }
+  .glass-3 {
+    background: var(--px-glass-3);
+    backdrop-filter: blur(var(--px-blur-1)) saturate(140%);
+    -webkit-backdrop-filter: blur(var(--px-blur-1)) saturate(140%);
+    border: 1px solid var(--px-line-strong);
+    box-shadow: var(--px-highlight), var(--px-shadow-3);
+  }
+  .well {
+    background: var(--px-well);
+    border: 1px solid var(--px-line);
+    border-radius: var(--px-radius-m);
   }
   .hairline {
-    border-color: var(--color-line);
+    border-color: var(--px-line);
   }
   .eyebrow {
     font-family: var(--font-mono);
     font-size: 0.68rem;
     letter-spacing: 0.18em;
     text-transform: uppercase;
-    color: var(--color-gold);
+    color: var(--px-heritage-text);
   }
   .display {
     font-family: var(--font-display);
     font-weight: 500;
     letter-spacing: -0.01em;
   }
+  .metric {
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+  }
   .field {
     width: 100%;
-    background: rgb(16 21 18 / 0.7);
-    border: 1px solid var(--color-line);
-    border-radius: 10px;
-    padding: 0.65rem 0.8rem;
-    color: var(--color-ivory);
-    transition: border-color 150ms ease, box-shadow 150ms ease;
+    background: var(--px-well);
+    border: 1px solid var(--px-line-strong);
+    border-radius: var(--px-radius-s);
+    padding: 0.62rem 0.8rem;
+    color: var(--px-text-1);
+    transition: border-color 160ms ease, box-shadow 160ms ease;
   }
   .field::placeholder {
-    color: var(--color-sage-dim);
+    color: var(--px-text-3);
   }
   .field:hover {
-    border-color: var(--color-line-strong);
+    border-color: rgb(242 239 230 / 0.26);
   }
   .field:focus {
     outline: none;
-    border-color: var(--color-emerald);
-    box-shadow: 0 0 0 3px rgb(54 184 122 / 0.15);
+    border-color: var(--px-accent);
+    box-shadow: 0 0 0 3px rgb(54 184 122 / 0.18);
+  }
+  .field[aria-invalid="true"] {
+    border-color: var(--px-danger);
   }
   .gold-rule {
     height: 1px;
     background: linear-gradient(90deg, transparent, rgb(180 154 101 / 0.55), transparent);
   }
   .prose-quote {
-    border-left: 2px solid rgb(180 154 101 / 0.5);
+    border-left: 2px solid rgb(180 154 101 / 0.55);
     padding-left: 0.9rem;
     font-family: var(--font-display);
     font-size: 1.08rem;
     line-height: 1.5;
-    color: var(--color-ivory);
+    color: var(--px-text-1);
+    overflow-wrap: anywhere;
   }
+  .nav-item {
+    display: flex;
+    align-items: center;
+    gap: 0.75rem;
+    border-radius: var(--px-radius-m);
+    padding: 0.55rem 0.75rem;
+    font-size: 0.875rem;
+    color: var(--px-text-2);
+    transition: background-color 180ms ease, color 180ms ease;
+  }
+  .nav-item:hover {
+    color: var(--px-text-1);
+    background: rgb(242 239 230 / 0.04);
+  }
+  .nav-item[aria-current="page"] {
+    color: var(--px-text-1);
+    background: rgb(54 184 122 / 0.12);
+    box-shadow: inset 0 0 0 1px rgb(54 184 122 / 0.28);
+  }
+  .nav-item[aria-current="page"] svg {
+    color: var(--px-accent);
+  }
+}
+
+/* Without backdrop-filter, translucent glass would lose contrast: fall back to opaque surfaces. */
+@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  .glass-0, .glass-1, .glass, .panel { background: var(--px-forest); }
+  .glass-3 { background: #1f2924; }
+}
+
+@media (prefers-reduced-transparency: reduce) {
+  .glass-0, .glass-1, .glass, .panel { background: var(--px-forest); backdrop-filter: none; -webkit-backdrop-filter: none; }
+  .glass-3 { background: #1f2924; backdrop-filter: none; -webkit-backdrop-filter: none; }
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -132,12 +251,19 @@
   }
 }
 
+@keyframes fade {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+.animate-fade {
+  animation: fade 360ms var(--px-ease) both;
+}
 @keyframes rise {
-  from { opacity: 0; transform: translateY(6px); }
+  from { opacity: 0; transform: translateY(4px); }
   to { opacity: 1; transform: none; }
 }
 .animate-rise {
-  animation: rise 420ms cubic-bezier(0.2, 0.7, 0.2, 1) both;
+  animation: rise 420ms var(--px-ease) both;
 }
 @keyframes breathe {
   0%, 100% { opacity: 0.45; }

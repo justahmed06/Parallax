@@ -1,78 +1,103 @@
 import { useEffect, useState } from "react";
-import type { Run } from "../../shared/schemas";
-import { api } from "../api";
-import { Badge, Button, CATEGORY_META, EmptyState, LinkButton, SectionHeading } from "../components/ui";
+import { ApiError, api, type RunView } from "../api";
+import { Badge, Button, CATEGORY_META, EmptyState, Icon, LinkButton, Notice, SectionHeading } from "../components/ui";
 
-export function Execution({ run, go }: { run: Run; go: (tab: string) => void }) {
-  const approved = run.recommendations.filter((r) => r.review.status === "approved");
-  const [selected, setSelected] = useState<string | null>(approved[0]?.id ?? null);
-  const [text, setText] = useState<string>("");
-  const [error, setError] = useState<string | null>(null);
-  const [copied, setCopied] = useState(false);
-  const active = approved.find((r) => r.id === selected) ?? approved[0];
-  const approvedKey = approved.map((r) => `${r.id}:${r.review.reviewedAt}`).join(",");
+type Preview = { key: string; text: string } | { key: string; error: string; code?: string | undefined };
+
+export function Execution({ run, go }: { run: RunView; go: (view: string) => void }) {
+  const valid = run.recommendations.filter((r) => run.compat.approvals[r.id]?.state === "valid");
+  const blocked = run.recommendations.filter((r) => ["stale", "legacy"].includes(run.compat.approvals[r.id]?.state ?? ""));
+  const [selected, setSelected] = useState<string | null>(valid[0]?.id ?? null);
+  const [preview, setPreview] = useState<Preview | null>(null);
+  const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const active = valid.find((r) => r.id === selected) ?? valid[0];
+  /** A preview is only shown, copied or trusted for the exact recommendation and approval scope it was generated for. */
+  const key = active ? `${active.id}:${run.compat.approvals[active.id]?.scopeHash}` : "";
+  const current = preview && preview.key === key ? preview : null;
+  const copied = copiedKey === key;
 
   useEffect(() => {
     if (!active) return;
     let live = true;
-    api.packText(run.id, active.id).then((t) => { if (live) { setText(t.text); setError(null); } }, (e: Error) => { if (live) setError(e.message); });
+    api.packText(run.id, active.id).then(
+      (t) => {
+        if (!live) return;
+        setPreview(t.scopeHash && key.endsWith(t.scopeHash) ? { key, text: t.text } : { key, error: "The approval changed while the pack was loading. Reload the page to see the current state." });
+      },
+      (e: Error) => { if (live) setPreview({ key, error: e.message, code: e instanceof ApiError ? e.code : undefined }); },
+    );
     return () => { live = false; };
-  }, [run.id, active, approvedKey]);
+  }, [run.id, active, key]);
 
-  if (!approved.length) {
+  const blockedNotice = blocked.length > 0 && (
+    <Notice tone="amber" icon="lock" title={`${blocked.length} approval${blocked.length > 1 ? "s" : ""} not exportable`}>
+      {blocked.map((r) => r.title).join("; ")}. {blocked.some((r) => run.compat.approvals[r.id]?.state === "legacy")
+        ? "Historical approvals did not record the scope that was approved."
+        : "Their scope changed after approval."}{" "}
+      Re-approve the current scope in Decisions to export them.
+    </Notice>
+  );
+
+  if (!valid.length) {
     return (
-      <div>
-        <SectionHeading eyebrow="Execution" title="Execution packs" />
-        <EmptyState title="Nothing approved yet">
-          Execution packs are generated only from recommendations you have approved. Each pack is a self-contained brief that Claude Code, Codex or another
-          engineering agent can work from.
-          <div className="mt-5"><Button variant="primary" onClick={() => go("decisions")}>Go to Decisions →</Button></div>
+      <div className="min-w-0 space-y-6">
+        <SectionHeading eyebrow="Execution" title="Execution packs" as="h1" />
+        {blockedNotice}
+        <EmptyState title="Nothing exportable yet">
+          Execution packs are built only from approvals that match the current scope. Each pack is a bounded brief for a supervised engineer or coding
+          agent; Parallax never runs it.
+          <div className="mt-5"><Button variant="primary" onClick={() => go("decisions")}>Go to Decisions <Icon name="arrow_forward" size={18} /></Button></div>
         </EmptyState>
       </div>
     );
   }
 
   return (
-    <div>
-      <SectionHeading eyebrow="Execution" title="Ready for supervised execution">
-        Each pack contains the objective, context, cited evidence, scope, non-goals, constraints, acceptance criteria, a verification plan and
-        re-evaluation criteria. Parallax does not run coding agents or change any repository. You hand the pack over yourself.
+    <div className="min-w-0 space-y-6">
+      <SectionHeading eyebrow="Execution" title="Ready for supervised execution" as="h1">
+        Each pack separates the authorized scope you approved from untrusted research and from excluded proposals. Parallax does not run coding agents
+        or change any repository. You hand the pack over yourself and remain responsible for supervision.
       </SectionHeading>
-      <div className="mb-6 flex flex-wrap gap-2">
-        <LinkButton href={api.bundleUrl(run.id, "md")}>↓ All packs · Markdown</LinkButton>
-        <LinkButton href={api.bundleUrl(run.id, "json")}>↓ All packs · JSON</LinkButton>
-        <LinkButton href={api.exportUrl(run.id)}>↓ Full research record · JSON</LinkButton>
+      {blockedNotice}
+      <div className="flex flex-wrap gap-2">
+        <LinkButton href={api.bundleUrl(run.id, "md")}>All packs · Markdown</LinkButton>
+        <LinkButton href={api.bundleUrl(run.id, "json")}>All packs · JSON</LinkButton>
+        <LinkButton href={api.exportUrl(run.id)}>Research record · JSON</LinkButton>
       </div>
-      <div className="grid gap-6 lg:grid-cols-[18rem_1fr]">
+      <div className="grid min-w-0 gap-6 lg:grid-cols-[17rem_minmax(0,1fr)]">
         <nav aria-label="Approved recommendations">
           <ul className="space-y-2">
-            {approved.map((r) => (
+            {valid.map((r) => (
               <li key={r.id}>
-                <button type="button" onClick={() => setSelected(r.id)} aria-current={active?.id === r.id}
-                  className={`w-full rounded-xl border p-4 text-left transition-colors ${active?.id === r.id ? "border-emerald/50 bg-emerald/[0.07]" : "border-line bg-surface hover:border-line-strong"}`}>
-                  <div className="flex items-center gap-2"><Badge tone={CATEGORY_META[r.category].tone}>{r.category}</Badge><span className="font-mono text-[0.66rem] text-gold">{r.priority}</span></div>
-                  <p className="display mt-2 text-lg leading-snug text-ivory">{r.title}</p>
+                <button type="button" onClick={() => setSelected(r.id)} aria-current={active?.id === r.id ? "true" : undefined}
+                  className={`w-full rounded-2xl border p-4 text-left transition-colors ${active?.id === r.id ? "border-emerald/50 bg-emerald/[0.08]" : "border-line bg-surface/60 hover:border-line-strong"}`}>
+                  <span className="flex items-center gap-2"><Badge tone={CATEGORY_META[r.category].tone}>{r.category}</Badge><span className="metric text-[0.66rem] text-gold-bright">{r.priority}</span></span>
+                  <span className="display mt-2 block text-lg leading-snug text-ivory">{r.title}</span>
                 </button>
               </li>
             ))}
           </ul>
         </nav>
         {active && (
-          <section className="panel min-w-0 overflow-hidden" aria-label={`Execution pack for ${active.title}`}>
-            <div className="flex flex-wrap items-center gap-2 border-b hairline px-5 py-3">
-              <span className="font-mono text-xs text-sage">{run.id}-{active.id}.md</span>
+          <section className="panel min-w-0 overflow-hidden" aria-label={`Execution pack for ${active.title}`} aria-busy={!current}>
+            <div className="flex flex-wrap items-center gap-2 border-b hairline px-4 py-3 sm:px-5">
+              <span className="metric min-w-0 truncate text-xs text-sage">{run.id}-{active.id}.md</span>
               <div className="ml-auto flex flex-wrap gap-2">
-                <Button variant="quiet" className="!px-2 !py-1 text-xs" onClick={async () => { await navigator.clipboard.writeText(text); setCopied(true); setTimeout(() => setCopied(false), 1600); }}>
-                  {copied ? "Copied ✓" : "Copy"}
+                <Button variant="quiet" className="!min-h-9 !px-3 text-xs" disabled={!current || "error" in current}
+                  onClick={async () => { if (current && "text" in current) { await navigator.clipboard.writeText(current.text); setCopiedKey(key); window.setTimeout(() => setCopiedKey(null), 1600); } }}>
+                  <Icon name={copied ? "check_circle" : "content_copy"} size={16} />{copied ? "Copied" : "Copy"}
                 </Button>
-                <LinkButton href={api.packUrl(run.id, active.id, "md")}>↓ .md</LinkButton>
-                <LinkButton href={api.packUrl(run.id, active.id, "json")}>↓ .json</LinkButton>
+                <LinkButton href={api.packUrl(run.id, active.id, "md")}>.md</LinkButton>
+                <LinkButton href={api.packUrl(run.id, active.id, "json")}>.json</LinkButton>
               </div>
             </div>
-            {error ? (
-              <p role="alert" className="p-5 text-sm text-crimson-text">{error}</p>
+            <p className="sr-only" aria-live="polite">{copied ? "Pack copied to clipboard" : current ? "Pack preview loaded" : "Loading pack preview"}</p>
+            {!current ? (
+              <p className="animate-breathe p-5 font-mono text-sm text-sage">Loading the pack for this approval…</p>
+            ) : "error" in current ? (
+              <div className="p-5"><Notice tone="crimson" icon="warning">{current.error}</Notice></div>
             ) : (
-              <pre className="max-h-[70vh] overflow-auto whitespace-pre-wrap break-words bg-ink/50 p-5 font-mono text-[0.78rem] leading-relaxed text-sage" tabIndex={0}>{text || "Loading…"}</pre>
+              <pre className="max-h-[70vh] overflow-auto whitespace-pre-wrap break-words bg-ink/50 p-5 font-mono text-[0.78rem] leading-relaxed text-sage" tabIndex={0} aria-label="Execution pack preview">{current.text}</pre>
             )}
           </section>
         )}
