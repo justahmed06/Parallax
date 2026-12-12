@@ -2,7 +2,7 @@ import type { Evidence, Finding, SourceRole, VerificationSummary } from "../../s
 import type { RunContext } from "./context.js";
 import { BudgetExceededError, CancelledError } from "./gateway.js";
 import type { InvestigationStats } from "./investigate.js";
-import { classificationForRole, isIndependentSource, ownerKey, pageRecord, publisherOf, redactDiagnostic, retrievalProblem, roleFor, roleLimitation, runOwners, type PageRecord } from "./provenance.js";
+import { classificationForRole, isIndependentSource, knownOwnerKey, ownerKey, pageRecord, publisherOf, redactDiagnostic, retrievalProblem, roleFor, roleLimitation, runOwners, type PageRecord } from "./provenance.js";
 import { pageText } from "./semantics.js";
 import { cleanText, contentTokens, normalizeForMatch, normalizeName, termSupport } from "./text.js";
 import { scrapePage } from "./understand.js";
@@ -107,7 +107,9 @@ export function assessFinding(
   if (grounded.length) {
     const clauses = checkClauses(finding.statement, grounded.map((e) => ({ id: e.id, passage: e.passage })));
     const used = grounded.filter((e) => clauses.some((c) => c.evidenceId === e.id && c.status !== "unsupported"));
-    const publishers = new Set(used.map((e) => ownerKey(e.url) ?? e.id));
+    // Only positively identified owners count (P1-01); unknown-owner excerpts still support clauses but are not owners.
+    const publishers = new Set(used.map((e) => knownOwnerKey(e.url)).filter((k): k is string => !!k));
+    const unknownOwners = used.filter((e) => !knownOwnerKey(e.url)).length;
     const owners = runOwners(run);
     const independent = new Set(used.filter((e) => (roleOf(e) === "independent_coverage" || roleOf(e) === "user_review") && isIndependentSource(e.url, owners)).map((e) => ownerKey(e.url)!));
     const roles = [...new Set(used.map(roleOf))].sort();
@@ -135,7 +137,7 @@ export function assessFinding(
     if (selfOnly) limitations.push("Supported only by self-published material (documentation or marketing); not independently tested.");
     const userOnly = used.length > 0 && used.every((e) => roleOf(e) === "user_input");
     const ok = clauses.filter((c) => c.status === "supported").length;
-    const detail = `${ok}/${clauses.length} clause(s) supported by a single cited passage; ${publishers.size} distinct owner(s), ${independent.size} independent. ${limitations.join(" ")}`.trim();
+    const detail = `${ok}/${clauses.length} clause(s) supported by a single cited passage; ${publishers.size} distinct owner(s), ${independent.size} independent${unknownOwners ? `; ${unknownOwners} excerpt(s) of unknown ownership (not counted as owners)` : ""}. ${limitations.join(" ")}`.trim();
     return {
       status,
       method: "Clause-level check against individual cited passages",

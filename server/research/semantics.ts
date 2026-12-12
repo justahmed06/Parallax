@@ -295,7 +295,9 @@ function classifyRelationInner(i: RelationInput): { verdict: Verdict; reasons: s
   const missingText = parts.components.filter((c) => !c.met).map((c) => `"${c.text}"`).join(", ");
   if (i.claimedPolarity === "negate") {
     if (partial && (negated || retired)) {
-      return { verdict: "limited", reasons: [`States a negative about only part of "${i.dimension.name}"; ${missingText} is not addressed, so the capability as a whole is not shown to be absent.`] };
+      // Denying one component says nothing affirmative about the others (P1-02): negative evidence, never support.
+      const deniedText = parts.components.filter((c) => c.met).map((c) => `"${c.text}"`).join(", ");
+      return { verdict: "denies_component", reasons: [`Denies part of "${i.dimension.name}" (${deniedText}). It establishes nothing about ${missingText}, so it is kept as negative evidence, not as support or as absence of the whole capability.`] };
     }
     if (deprecated && !retired && !negated) {
       return { verdict: "polarity_unclear", reasons: ["Describes the capability as deprecated or legacy: it may still work, so this is neither support nor absence; not counted."] };
@@ -341,10 +343,12 @@ function classifyRelationInner(i: RelationInput): { verdict: Verdict; reasons: s
 export function statusFromVerdicts(verdicts: Verdict[], selfDocumenting: boolean): CellStatus {
   const supports = verdicts.filter((v) => SUPPORTING.has(v));
   const negates = verdicts.filter((v) => v === "negates");
+  const deniesPart = verdicts.includes("denies_component");
   if (supports.length && negates.length) return "disputed";
   if (negates.length) return "absent";
-  if (!supports.length) return "unknown";
-  if (verdicts.includes("limited")) return "partial";
+  if (!supports.length) return "unknown"; // a component denial alone affirms nothing
+  if (deniesPart && verdicts.includes("supports")) return "disputed"; // full support contradicted by a component denial
+  if (verdicts.includes("limited") || deniesPart) return "partial";
   if (verdicts.includes("supports")) return selfDocumenting ? "confirmed" : "claimed";
   if (verdicts.includes("conditional")) return "conditional";
   return "partial"; // only incomplete or instruction-type passages
@@ -355,7 +359,7 @@ export const SUPPORTING = new Set<Verdict>(["supports", "limited", "conditional"
 
 /** Why a partial cell is partial: a stated limit (a real capability boundary) or incomplete evidence (an evidence gap). */
 export function partialBasis(verdicts: Verdict[]): "limited" | "incomplete_evidence" | null {
-  if (verdicts.includes("limited")) return "limited";
+  if (verdicts.includes("limited") || verdicts.includes("denies_component")) return "limited";
   if (verdicts.includes("supports") || verdicts.includes("conditional")) return null;
   return verdicts.some((v) => v === "incomplete" || v === "instruction") ? "incomplete_evidence" : null;
 }

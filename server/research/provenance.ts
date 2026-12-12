@@ -93,6 +93,12 @@ export function ownerOf(url: string | null): Ownership | null {
 
 export const ownerKey = (url: string | null): string | null => ownerOf(url)?.key ?? null;
 
+/** Owner key only when ownership is positively identified. Thresholds count these; unknown owners never satisfy them (P1-01). */
+export const knownOwnerKey = (url: string | null): string | null => {
+  const o = ownerOf(url);
+  return o?.known ? o.key : null;
+};
+
 /** Owner groups of the product and competitors in a run, from their stated URLs and their own (self-published) evidence. */
 export function runOwners(run: { input: { name: string; websiteUrl?: string | null; repoUrl?: string | null }; competitors: { name: string; url: string | null }[]; evidence: { url: string | null; subject: string; sourceRole?: string | null }[] }) {
   const own = (name: string) => run.evidence.filter((e) => e.subject === name && (e.sourceRole === "self_documentation" || e.sourceRole === "vendor_marketing")).map((e) => e.url);

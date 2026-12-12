@@ -1,6 +1,6 @@
 import { DecisionCategory, type Dimension, type Evidence, type Recommendation } from "../../shared/schemas.js";
 import type { RunContext, SynthesisRec } from "../research/context.js";
-import { isIndependentSource, ownerKey, runOwners } from "../research/provenance.js";
+import { isIndependentSource, knownOwnerKey, ownerKey, runOwners } from "../research/provenance.js";
 import { contentTokens, termSupport } from "../research/text.js";
 import { roleOf } from "../research/verify.js";
 import { computeScore, confidenceFrom, priorityOf, type EvidenceProfile } from "./scoring.js";
@@ -24,13 +24,17 @@ function countGrounding(ctx: Pick<RunContext, "registry">, ids: string[]) {
 }
 
 const INDEPENDENT = new Set(["independent_coverage", "user_review"]);
+/** Verdicts that affirm at least part of a capability. A denial (negates, denies_component) never does (P1-02). */
+const AFFIRMATIVE = new Set(["supports", "limited", "conditional", "incomplete", "instruction"]);
 
 /** Evidence strength for a set of cited IDs, including verdicts of findings and cells that rely on the same evidence. */
 export function evidenceProfile(ctx: Pick<RunContext, "registry" | "run">, ids: string[]): EvidenceProfile {
   const ev = ids.map((id) => ctx.registry.get(id)).filter((e): e is Evidence => !!e);
   const grounded = ev.filter(usable);
-  // Publishers are counted by owner, not hostname: a repository and its Pages site are one publisher (OMEGA-02).
-  const pubs = new Set(grounded.map((e) => ownerKey(e.url) ?? `user:${e.id}`));
+  // Publishers are counted by positively identified owner, not hostname: a repository and its Pages site are one publisher
+  // (OMEGA-02). Excerpts whose owner is unknown (shared hosts, marketplaces, no URL) stay evidence but are never counted as an owner.
+  const pubs = new Set(grounded.map((e) => knownOwnerKey(e.url)).filter((k): k is string => !!k));
+  const unknownOwnerExcerpts = grounded.filter((e) => !knownOwnerKey(e.url)).length;
   const owners = runOwners(ctx.run);
   const indep = new Set(grounded.filter((e) => INDEPENDENT.has(roleOf(e)) && isIndependentSource(e.url, owners)).map((e) => ownerKey(e.url)!));
   const idSet = new Set(ids);
@@ -40,6 +44,7 @@ export function evidenceProfile(ctx: Pick<RunContext, "registry" | "run">, ids: 
     providerOnly: ev.filter((e) => e.grounding === "provider_attributed").length,
     publishers: pubs.size,
     independentPublishers: indep.size,
+    unknownOwnerExcerpts,
     weakOnly: grounded.length > 0 && grounded.every((e) => ["search_listing", "user_input"].includes(roleOf(e))),
     partialOnly: grounded.length > 0 && grounded.every((e) => !!e.relation && PARTIAL_ONLY.has(e.relation.verdict)),
     contradicted: linked.some((f) => f.verification.status === "contradicted"),
@@ -96,6 +101,11 @@ export function matrixRecommendations(ctx: RunContext): Draft[] {
     const majority = withIt.length >= Math.max(1, Math.ceil(investigated.length / 2));
     // Partial because the evidence covers only part of the capability: an evidence gap, not a known product limitation.
     const ownGap = own?.status === "partial" && own.partialBasis === "incomplete_evidence";
+    // Improving an existing capability requires grounded affirmative evidence that the product has part of it (P1-02).
+    const ownVerdicts = (own?.evidenceIds ?? []).map((id) => ctx.registry.get(id)).filter((e): e is Evidence => !!e && GROUNDED.has(e.grounding)).map((e) => e.relation?.verdict);
+    const ownAffirmed = ownVerdicts.some((v) => !!v && AFFIRMATIVE.has(v));
+    const ownDeniesPart = ownVerdicts.includes("denies_component");
+    const ownUnaffirmedPartial = own?.status === "partial" && !ownAffirmed;
 
     if (own && POSITIVE.has(own.status) && withIt.length <= Math.floor(investigated.length / 3)) {
       drafts.push({
@@ -129,13 +139,13 @@ export function matrixRecommendations(ctx: RunContext): Draft[] {
         impact: 2, relevance: 2, risk: 2,
         basis: ruleBasis(2, "2 — rule default: competitor prevalence suggests expectation, not proven value.", "M — rule default for a new capability.", "2 — rule default: new scope can dilute focus."),
       });
-    } else if (own && (own.status === "unknown" || ownGap) && majority) {
+    } else if (own && (own.status === "unknown" || ownGap || ownUnaffirmedPartial) && majority) {
       const stated = userCap(d);
       drafts.push({
         ...common,
         title: `Investigate: ${d.name}`,
         category: "INVESTIGATE",
-        problem: `${names} ${withIt.length === 1 ? "states" : "state"} support for "${d.name}", but ${ownGap ? `retrieved ${run.input.name} sources establish it only in part` : `no retrieved ${run.input.name} source mentions it`}${stated ? ` (the user lists "${stated.name}")` : ""}. Missing evidence is not proof of absence.`,
+        problem: `${names} ${withIt.length === 1 ? "states" : "state"} support for "${d.name}", but ${ownDeniesPart && !ownAffirmed ? `retrieved ${run.input.name} sources deny part of it and establish none of the rest` : ownGap ? `retrieved ${run.input.name} sources establish it only in part` : `no retrieved ${run.input.name} source mentions it`}${stated ? ` (the user lists "${stated.name}")` : ""}. Missing evidence is not proof of absence.`,
         evidenceIds: compEvidence,
         rationale: "Before building or marketing anything, establish whether the capability exists and whether its absence from public material is a documentation gap or a product gap.",
         expectedValue: "Resolves an unknown cheaply; may reveal a documentation gap rather than a feature gap.",
@@ -147,7 +157,7 @@ export function matrixRecommendations(ctx: RunContext): Draft[] {
         fieldOrigin: "parallax_investigation" as const,
         basis: ruleBasis(2, "2 — rule default: resolves an unknown.", "S — rule default: an audit.", "1 — rule default: no product change."),
       });
-    } else if (own?.status === "partial" && !ownGap && withIt.length >= 1) {
+    } else if (own?.status === "partial" && !ownGap && ownAffirmed && withIt.length >= 1) {
       drafts.push({
         ...common,
         title: `Improve: ${d.name}`,

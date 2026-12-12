@@ -551,3 +551,127 @@ describe("publisher independence is decided by ownership", () => {
     expect(e.publisher).toBe("justahmed06.github.io");
   });
 });
+
+/* ---- Release blocker P1-01: unknown ownership never satisfies a known-owner threshold ---- */
+describe("P1-01 publisher thresholds count only positively identified owners", () => {
+  const SUBJECT = { name: "Automation Desk", repoUrl: "https://github.com/justahmed06/automation-desk" };
+  const P = "Automation Desk generates PDF certificates and sends them through Gmail.";
+  const at = (id: string, url: string, sourceRole: Evidence["sourceRole"]) => ev(id, P, { url, publisher: new URL(url).hostname, sourceRole, subject: "Automation Desk" });
+  const profileOf = (items: Evidence[]) => {
+    const run = { ...miniRun(items), input: SUBJECT } as unknown as Run;
+    return evidenceProfile({ registry: new EvidenceRegistry(items), run }, items.map((e) => e.id));
+  };
+  const techradar = at("K1", "https://www.techradar.com/best/certificate-software", "independent_coverage");
+  const repo = at("K2", "https://github.com/justahmed06/automation-desk", "self_documentation");
+  const raw = at("K3", "https://raw.githubusercontent.com/justahmed06/automation-desk/HEAD/README.md", "self_documentation");
+  const pages = at("K4", "https://justahmed06.github.io/automation-desk/", "vendor_marketing");
+  const medium = at("U1", "https://medium.com/@teacher/certificates", "independent_coverage");
+  const medium2 = at("U2", "https://another.medium.com/review", "independent_coverage");
+  const netlify = at("U3", "https://cert-reviews.netlify.app/", "independent_coverage");
+
+  it("one known owner", () => {
+    const p = profileOf([techradar]);
+    expect([p.publishers, p.independentPublishers]).toEqual([1, 1]);
+    expect(confidenceFrom(p).confidence).toBe("moderate");
+  });
+  it("one known owner plus unknown owners: the unknown excerpts are kept but cannot raise confidence", () => {
+    const alone = profileOf([techradar]);
+    const p = profileOf([techradar, medium, medium2, netlify]);
+    expect(p.grounded).toBe(4); // preserved as evidence
+    expect(p.publishers).toBe(1);
+    expect(p.independentPublishers).toBe(1);
+    expect(p.unknownOwnerExcerpts).toBe(3);
+    expect(confidenceFrom(p).confidence).toBe(confidenceFrom(alone).confidence);
+    expect(confidenceFrom(p).basis.join(" ")).toMatch(/3 excerpt\(s\) of unknown ownership/);
+  });
+  it("multiple unknown owners establish no identified owner", () => {
+    const p = profileOf([medium, medium2, netlify]);
+    expect(p.grounded).toBe(3);
+    expect([p.publishers, p.independentPublishers]).toEqual([0, 0]);
+    expect(confidenceFrom(p).confidence).not.toBe("high");
+  });
+  it("multiple publications of the same known owner are one owner", () => {
+    const p = profileOf([repo, raw, pages]);
+    expect([p.publishers, p.independentPublishers]).toEqual([1, 0]);
+    expect(confidenceFrom(p).confidence).toBe("moderate");
+  });
+  it("two genuinely distinct known owners, one independent, still reach high", () => {
+    const p = profileOf([techradar, repo]);
+    expect([p.publishers, p.independentPublishers]).toEqual([2, 1]);
+    expect(confidenceFrom(p).confidence).toBe("high");
+  });
+  it("URL-less evidence is not a distinct owner either", () => {
+    const user = { ...at("U4", "https://x.example/", "user_input"), url: null };
+    expect(profileOf([techradar, user]).publishers).toBe(1);
+  });
+  it("finding assessment reports identified owners only and keeps unknown-owner excerpts", () => {
+    const items = [{ ...techradar, passage: "Automation Desk generates PDF certificates for every recipient." }, { ...medium, passage: "Automation Desk sends each certificate through Gmail." }];
+    const run = { ...miniRun(items), input: SUBJECT } as unknown as Run;
+    const a = assessFinding(finding("Automation Desk generates PDF certificates for every recipient, and it sends each certificate through Gmail.", ["K1", "U1"]), { run, registry: new EvidenceRegistry(items) });
+    expect(a.status).toBe("supported"); // the unknown-owner excerpt still supports its clause
+    expect(a.detail).toMatch(/1 distinct owner\(s\), 1 independent; 1 excerpt\(s\) of unknown ownership/);
+  });
+});
+
+/* ---- Release blocker P1-02: denying one component never implies support for another ---- */
+describe("P1-02 compound negation is negative evidence, never affirmative support", () => {
+  const D1 = dim("D1", "Roster import and data mapping", "Products should accept recipient data in batches and map roster fields reliably to certificate and email content.");
+  const DENY = "The app does not provide data mapping.";
+  const ROSTER = "Acme imports a roster of recipients from CSV files.";
+  const FULL = "Acme imports your recipient roster and maps the data in each column to certificate fields.";
+  const cellFor = (supporting: string[], negating: string[]) => {
+    const verdicts: string[] = [];
+    const c = cellFromQuotes({
+      entityId: "product", dimension: D1, page: [...supporting, ...negating].join("\n"), supporting, negating, sourceType: "product_site" as never, subjectName: "Acme", otherEntityNames: [],
+      addEvidence: (_l, r) => { verdicts.push(r.verdict); return `N${++n}`; },
+    }).cell;
+    return { c, verdicts };
+  };
+  it("the reproduced denial is classified as a component denial, not as limited support", () => {
+    const r = classifyRelation({ passage: DENY, dimension: D1, subjectName: "Acme", otherEntityNames: [], claimedPolarity: "negate" });
+    expect(r.verdict).toBe("denies_component");
+    expect(r.reasons[0]).toMatch(/"data mapping"/);
+  });
+  it("negative-only: preserved as limiting evidence, no affirmative status", () => {
+    const { c, verdicts } = cellFor([], [DENY]);
+    expect(verdicts).toEqual(["denies_component"]);
+    expect(c.status).toBe("unknown");
+    expect(c.evidenceIds).toHaveLength(1);
+    expect(c.limitingEvidenceIds).toEqual(c.evidenceIds);
+    expect(c.supportingEvidenceIds).toEqual([]);
+    expect(c.note).toMatch(/denies part/);
+  });
+  it("affirmative-only: legitimate partial support is unchanged", () => {
+    const { c } = cellFor([ROSTER], []);
+    expect(c.status).toBe("partial");
+    expect(c.partialBasis).toBe("incomplete_evidence");
+    expect(cellFor([FULL], []).c.status).toBe("claimed");
+  });
+  it("mixed: affirmative evidence for one component plus a denial of another is a stated limit", () => {
+    const { c } = cellFor([ROSTER], [DENY]);
+    expect(c.status).toBe("partial");
+    expect(c.partialBasis).toBe("limited");
+    expect(c.supportingEvidenceIds).toHaveLength(1);
+    expect(c.limitingEvidenceIds).toHaveLength(1);
+  });
+  it("contradictory: full support and a component denial are disputed", () => {
+    expect(cellFor([FULL], [DENY]).c.status).toBe("disputed");
+  });
+  it("boundaries: a retired component is a component denial; denying the whole capability is still absence; affirmed limits stay limited", () => {
+    const rel = (passage: string, claimedPolarity: "support" | "negate") => classifyRelation({ passage, dimension: D1, subjectName: "Acme", otherEntityNames: [], claimedPolarity }).verdict;
+    expect(rel("Data mapping was discontinued in 2025.", "negate")).toBe("denies_component");
+    expect(rel("The app does not support roster import or data mapping.", "negate")).toBe("negates");
+    expect(cellFor([], ["The app does not support roster import or data mapping."]).c.status).toBe("absent");
+    expect(rel("Acme imports rosters and maps the data to certificate fields, up to 500 rows per import.", "support")).not.toBe("denies_component");
+  });
+  it("unknown: no evidence stays unknown", () => {
+    expect(cellFor([], []).c.status).toBe("unknown");
+  });
+  it("status rules", () => {
+    expect(statusFromVerdicts(["denies_component"], false)).toBe("unknown");
+    expect(statusFromVerdicts(["denies_component", "negates"], false)).toBe("absent");
+    expect(statusFromVerdicts(["denies_component", "supports"], false)).toBe("disputed");
+    expect(statusFromVerdicts(["denies_component", "incomplete"], false)).toBe("partial");
+    expect(partialBasis(["denies_component", "incomplete"])).toBe("limited");
+  });
+});

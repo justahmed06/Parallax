@@ -225,7 +225,7 @@ export const EvidenceSchema = z.object({
   relation: z
     .object({
       dimensionId: z.string(),
-      verdict: z.enum(["supports", "limited", "conditional", "negates", "unrelated", "polarity_unclear", "other_entity", "ambiguous_entity", "incomplete", "instruction", "recommendation"]),
+      verdict: z.enum(["supports", "limited", "conditional", "negates", "denies_component", "unrelated", "polarity_unclear", "other_entity", "ambiguous_entity", "incomplete", "instruction", "recommendation"]),
       reasons: z.array(z.string()),
       /** Whether the passage describes the product, instructs its user, or advises (not counted). */
       statement: z.enum(["description", "instruction", "recommendation"]).optional(),

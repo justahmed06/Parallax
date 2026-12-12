@@ -66,11 +66,14 @@ discovered, retrieved or synthesized: the server answers `503 missing_credential
    partial; several excerpts from one publisher are one source. Absence assertions are checked against the matrix, including disputed cells.
 5b. **Components and statement type.** A compound capability ("Email personalization and Gmail delivery") needs every component
    established (named products such as Gmail must appear literally); a passage covering only some is `incomplete` (partial cell, basis
-   `incomplete_evidence`, routed to INVESTIGATE rather than IMPROVE). Usage instructions are `instruction` (partial at most); advice ("send a
+   `incomplete_evidence`, routed to INVESTIGATE rather than IMPROVE). A passage denying only some components is `denies_component`:
+   negative evidence that affirms nothing (alone the cell stays unknown; with affirmative evidence for another component it is a stated
+   limit; with full support it is disputed). IMPROVE requires grounded affirmative evidence of the product's own capability. Usage instructions are `instruction` (partial at most); advice ("send a
    test to yourself first") is `recommendation` and is not counted. Claim classes distinguish `documented` (the product's own docs or
    repository), `vendor_claim`, `third_party_claim`, `provider_synthesis` and `observed` (only what Parallax itself verified).
 6. **Confidence** comes from an evidence profile. Publishers are counted by **owner**, not hostname (a GitHub repository, its raw files and
-   its `*.github.io` site are one owner; shared hosts such as medium.com or netlify.app have unknown ownership and earn no independence).
+   its `*.github.io` site are one owner; shared hosts such as medium.com or netlify.app, marketplaces and URL-less items have unknown
+   ownership: they remain evidence but are never counted as an owner or as independent).
    High requires two owners including an independent one; partial, disputed, unsupported
    or contradicted linked results lower it.
 7. **Downgrades.** Unsupported or contradicted synthesis proposals become investigation-only scopes; the original is kept as

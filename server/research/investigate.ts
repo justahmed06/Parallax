@@ -52,7 +52,8 @@ export interface CellDraft {
 }
 
 export type Relation = NonNullable<Evidence["relation"]>;
-const COUNTED = new Set<Verdict>([...SUPPORTING, "negates"]);
+const NEGATIVE = new Set<Verdict>(["negates", "denies_component"]);
+const COUNTED = new Set<Verdict>([...SUPPORTING, ...NEGATIVE]);
 
 /**
  * Deterministic cell status from extracted quotes (OMEGA-01).
@@ -92,7 +93,7 @@ export function cellFromQuotes(params: {
       const rel = classifyRelation({ passage: loc.passage, dimension, subjectName: params.subjectName ?? "", otherEntityNames: params.otherEntityNames ?? [], claimedPolarity });
       const relation: Relation = { dimensionId: dimension.id, verdict: rel.verdict, reasons: rel.reasons, statement: rel.statement };
       if (COUNTED.has(rel.verdict)) {
-        if (counted.filter((c) => (c.verdict === "negates") === (rel.verdict === "negates")).length >= 2) continue;
+        if (counted.filter((c) => NEGATIVE.has(c.verdict) === NEGATIVE.has(rel.verdict)).length >= 2) continue;
         counted.push({ id: params.addEvidence(loc, relation, selfDocumenting ? "documented" : "vendor_claim"), verdict: rel.verdict });
       } else if (rel.verdict === "polarity_unclear" || rel.verdict === "recommendation") {
         // Preserve inconvenient passages: stored and listed, but not counted.
@@ -108,8 +109,9 @@ export function cellFromQuotes(params: {
 
   const status = statusFromVerdicts(counted.map((c) => c.verdict), selfDocumenting);
   const basisOfPartial = status === "partial" ? partialBasis(counted.map((c) => c.verdict)) : null;
-  const supportingEvidenceIds = counted.filter((c) => c.verdict !== "negates").map((c) => c.id);
-  const limitingEvidenceIds = counted.filter((c) => c.verdict === "negates" || c.verdict === "limited" || c.verdict === "conditional").map((c) => c.id);
+  const supportingEvidenceIds = counted.filter((c) => !NEGATIVE.has(c.verdict)).map((c) => c.id);
+  const limitingEvidenceIds = counted.filter((c) => NEGATIVE.has(c.verdict) || c.verdict === "limited" || c.verdict === "conditional").map((c) => c.id);
+  const deniesPart = counted.some((c) => c.verdict === "denies_component");
   const basis = selfDocumenting
     ? "Documented in the project's own repository documentation; Parallax did not run the software."
     : "Stated by the vendor; not independently tested.";
@@ -122,7 +124,9 @@ export function cellFromQuotes(params: {
     conditional: `Support depends on a plan, release stage or prerequisite. ${basis}`,
     disputed: "The same page contains passages that both describe and deny this capability. Both are kept; read them before relying on either.",
     absent: "The page explicitly states this is not supported.",
-    unknown: rejected.length
+    unknown: deniesPart
+      ? "The page denies part of this capability and establishes none of the rest. The denial is kept as negative evidence; missing evidence is not proof of absence."
+      : rejected.length
       ? `No passage could be counted as evidence (${rejected.length} rejected). Missing evidence is not proof of absence.`
       : "Not described in the retrieved page. Missing evidence is not proof of absence.",
   }[status];

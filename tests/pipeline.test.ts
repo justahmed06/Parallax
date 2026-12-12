@@ -8,6 +8,8 @@ import { effectiveScope, scopeHash } from "../server/execution/scope.js";
 import { OlostepClient } from "../server/olostep/client.js";
 import { executeRun, newRun } from "../server/research/pipeline.js";
 import { matrixRecommendations } from "../server/decisions/recommend.js";
+import { cellFromQuotes } from "../server/research/investigate.js";
+import { EvidenceRegistry } from "../server/research/evidence.js";
 import type { RunContext } from "../server/research/context.js";
 import { RunStore } from "../server/store.js";
 import { mockFetch } from "./fixtures.js";
@@ -156,7 +158,9 @@ describe("retired and cross-competitor passages end to end (SYNTHETIC)", () => {
 });
 
 describe("downstream decisions respect why a cell is partial (Final Strike)", () => {
+  // The product cell's evidence carries the affirmative verdict its partial basis implies (IMPROVE now requires affirmative evidence).
   const ctxWith = (partialBasis: "limited" | "incomplete_evidence") => ({
+    registry: new EvidenceRegistry([{ id: "E1", grounding: "verbatim", url: "https://acme.example/x", passage: "p", subject: "Acme", relation: { dimensionId: "D1", verdict: partialBasis === "limited" ? "limited" : "incomplete", reasons: [] } }] as never),
     run: {
       input: { name: "Acme", stage: "existing", constraints: "" },
       profile: null,
@@ -179,6 +183,47 @@ describe("downstream decisions respect why a cell is partial (Final Strike)", ()
   });
   it("a stated limit is a real product gap and still leads to IMPROVE", () => {
     expect(matrixRecommendations(ctxWith("limited")).map((d) => d.category)).toEqual(["IMPROVE"]);
+  });
+  // P1-02: improvement of an existing capability requires grounded affirmative evidence of it.
+  const ctxCompound = (own: { status: string; partialBasis?: string | null; verdicts: string[] }) => {
+    const evidence = own.verdicts.map((verdict, k) => ({ id: `E${k + 1}`, grounding: "verbatim", url: "https://acme.example/x", passage: "p", subject: "Acme", relation: { dimensionId: "D1", verdict, reasons: [] } }));
+    const ownIds = evidence.map((e) => e.id);
+    return {
+      registry: new EvidenceRegistry(evidence as never),
+      run: {
+        input: { name: "Acme", stage: "existing", constraints: "" }, profile: null, findings: [], evidence,
+        dimensions: [{ id: "D1", name: "Roster import and data mapping", description: "Import rosters and map their data" }],
+        competitors: [{ id: "C1", name: "Rival One", investigation: "investigated" }, { id: "C2", name: "Rival Two", investigation: "investigated" }],
+        matrix: [
+          { entityId: "product", dimensionId: "D1", status: own.status, partialBasis: own.partialBasis ?? null, evidenceIds: ownIds, note: "" },
+          { entityId: "C1", dimensionId: "D1", status: "claimed", evidenceIds: [], note: "" },
+          { entityId: "C2", dimensionId: "D1", status: "claimed", evidenceIds: [], note: "" },
+        ],
+      },
+    } as unknown as RunContext;
+  };
+  it("negative-only compound evidence (\"does not provide data mapping\") routes to INVESTIGATE, never IMPROVE", () => {
+    const cell = cellFromQuotes({
+      entityId: "product", dimension: { id: "D1", name: "Roster import and data mapping", description: "Import rosters and map their data" },
+      page: "The app does not provide data mapping.", supporting: [], negating: ["The app does not provide data mapping."], sourceType: "product_site" as never,
+      subjectName: "Acme", otherEntityNames: [], addEvidence: () => "E1",
+    }).cell;
+    const ctx = ctxCompound({ status: cell.status, partialBasis: cell.partialBasis, verdicts: ["denies_component"] });
+    const drafts = matrixRecommendations(ctx);
+    expect(drafts.map((d) => d.category)).toEqual(["INVESTIGATE"]);
+    expect(drafts[0]!.problem).toMatch(/deny part of it/);
+  });
+  it("a partial cell whose only evidence is a component denial never yields IMPROVE", () => {
+    expect(matrixRecommendations(ctxCompound({ status: "partial", partialBasis: "limited", verdicts: ["denies_component"] })).map((d) => d.category)).toEqual(["INVESTIGATE"]);
+  });
+  it("mixed evidence with an affirmed component and a denied one still yields IMPROVE", () => {
+    expect(matrixRecommendations(ctxCompound({ status: "partial", partialBasis: "limited", verdicts: ["incomplete", "denies_component"] })).map((d) => d.category)).toEqual(["IMPROVE"]);
+  });
+  it("contradictory compound evidence routes to the conflicting-documentation investigation", () => {
+    expect(matrixRecommendations(ctxCompound({ status: "disputed", verdicts: ["supports", "denies_component"] })).map((d) => d.category)).toEqual(["INVESTIGATE"]);
+  });
+  it("unknown compound evidence routes to INVESTIGATE", () => {
+    expect(matrixRecommendations(ctxCompound({ status: "unknown", verdicts: [] })).map((d) => d.category)).toEqual(["INVESTIGATE"]);
   });
 });
 

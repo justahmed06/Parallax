@@ -38,6 +38,8 @@ export interface EvidenceProfile {
   independentPublishers: number;
   /** Every grounded item is a search listing or a user statement. */
   weakOnly: boolean;
+  /** Grounded excerpts whose owner could not be identified: kept as evidence, never counted toward owner thresholds. */
+  unknownOwnerExcerpts?: number;
   /** Every grounded item establishes a capability only in part, or only as a usage instruction. */
   partialOnly?: boolean;
   contradicted: boolean;
@@ -59,6 +61,7 @@ export function confidenceFrom(p: EvidenceProfile): { confidence: Recommendation
   if (p.partialOnly) return { confidence: "low", basis: ["Cited passages establish the capability only in part or as usage instructions."] };
   let level: Recommendation["confidence"] = "moderate";
   basis.push(`${p.grounded} grounded excerpt(s) from ${p.publishers} owner(s)${p.independentPublishers ? `, ${p.independentPublishers} independent` : ", none independent"}.`);
+  if (p.unknownOwnerExcerpts) basis.push(`${p.unknownOwnerExcerpts} excerpt(s) of unknown ownership are kept as evidence but not counted as owners.`);
   if (p.publishers >= 2 && p.independentPublishers >= 1) level = "high";
   else basis.push(p.publishers < 2 ? "A single source: no independent corroboration." : "No independent source: self-published material only.");
   if (p.linkedPartial && level === "high") {
