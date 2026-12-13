@@ -15,7 +15,7 @@ const VIEWS: readonly { id: string; label: string; icon: IconName }[] = [
   { id: "landscape", label: "Landscape", icon: "travel_explore" },
   { id: "evidence", label: "Evidence", icon: "fact_check" },
   { id: "decisions", label: "Decisions", icon: "gavel" },
-  { id: "execution", label: "Execution", icon: "rocket_launch" },
+  { id: "execution", label: "Briefs", icon: "fact_check" },
 ];
 type View = "overview" | "landscape" | "evidence" | "decisions" | "execution";
 

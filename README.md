@@ -7,11 +7,17 @@
 
 ---
 
-Parallax researches a product and its competitive ecosystem on the live web through **Olostep**. It checks every claim against the pages it
-actually retrieved, turns what survives into prioritized decisions, and produces implementation briefs ("execution packs") for Claude Code,
-Codex or any engineering agent. Nothing becomes work until you approve its exact scope.
+Parallax researches a product and its competitive ecosystem on the live web through **Olostep**. It checks claims against the pages it
+actually retrieved, turns what survives into prioritized product-evolution proposals (PRESERVE, ADD, IMPROVE, MODIFY, REMOVE, INVESTIGATE,
+AVOID), and exports the ones you select as **Product Evolution Briefs** for engineers, Claude Code, Codex or any coding agent.
 
-**Understand → Discover → Investigate → Evaluate → Verify → Decide → Human review → Execution packs → Re-evaluate**
+**Understand → Discover → Investigate → Evaluate → Verify → Propose → Human review → Product Evolution Brief → Re-evaluate**
+
+> **Release boundary.** This release is decision support, not implementation authorization. Parallax keeps four things apart:
+> **evidence-grounded research** (passages actually retrieved, with source attribution), **provisional interpretation** (what the research
+> and Parallax's heuristic checks suggest it means), **human-reviewed proposals** (a reviewer selected a proposal for further consideration;
+> this does not certify the generated statements), and **independently authorized implementation**, which happens outside Parallax after
+> someone inspects the product and validates the brief's assumptions. No generated text becomes an instruction through any route.
 
 ## Quick start (Windows, macOS, Linux)
 
@@ -79,11 +85,16 @@ cannot guarantee deletion.
 - **Verification:** each clause of a finding must be supported by a single cited passage; results do not depend on citation order; many
   excerpts from one publisher count as one source; comparative claims backed only by the product's own pages stay partial.
 - **Confidence** derives from the evidence profile (publishers, independent sources, linked partial/disputed/contradicted results).
-- **Decisions without support** become investigation-only scopes; the original proposal is kept for reference and is never approvable.
-- **Approval** binds a SHA-256 hash of the exact effective scope (context, decision, evidence digests and every action line with its author).
-  Any change invalidates it. Generated directives that reach beyond product engineering (secrets, deploys, commands, billing) are flagged and
-  excluded unless you authorize each one.
-- **Execution packs v2** separate the authorized scope, untrusted research and excluded proposals with explicit markers.
+- **Proposals that presume an existing capability** (IMPROVE, PRESERVE, MODIFY, REMOVE) need affirmative wording from the product's own
+  (first-party) pages for the named capability, and any quantity they presume. Otherwise they become INVESTIGATE, with the reason recorded.
+  This is a conservative wording check, not proof that the product behaves that way. A different quantity (10 against a claimed 500 rows)
+  never verifies a claim.
+- **Selection** (the review "approve" action) means *selected for further consideration*. It binds a SHA-256 hash of the exact proposal
+  shown; any change makes it stale. Generated lines cannot be adopted as instructions in this release, on any route.
+- **Product Evolution Briefs** separate trusted content (Parallax's fixed rules, your own constraints and objectives) from provisional
+  generated proposals and from untrusted research excerpts, with explicit markers. They list assumptions to validate, questions to
+  investigate and proposed evaluation criteria, and label each source as first-party, competitor, third-party, unknown publisher or AI synthesis.
+  Execution packs (implementation authority) are unavailable in this release.
 - **Coverage** (insufficient / limited / adequate) is reported separately from pipeline completion.
 
 See [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md), [`docs/SECURITY.md`](docs/SECURITY.md), [`docs/TESTING.md`](docs/TESTING.md),
@@ -98,7 +109,7 @@ smoked-crystal interface. No live research was run in Phase II; it was verified 
 records. See [`docs/DESIGN.md`](docs/DESIGN.md) for the design system.
 
 **Historical records** created by the Genesis build are read without being rewritten. They are shown as recorded, with a separate
-read-time note describing what current rules would read differently. Their approvals stay visible but must be re-reviewed before export,
+read-time note describing what current rules would read differently. Their approvals stay visible but must be re-reviewed before a brief is exported,
 because the exact approved scope was not recorded. Before Parallax first modifies such a record it saves a byte-for-byte copy in
 `data/runs/.backup/`.
 

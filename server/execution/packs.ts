@@ -3,6 +3,7 @@ import { existingCapabilityCheck } from "../decisions/recommend.js";
 import { SCORING_FORMULA } from "../decisions/scoring.js";
 import { EvidenceRegistry } from "../research/evidence.js";
 import { mdEscape, safeExcerpt } from "../research/text.js";
+import { AUTHORITY_DISABLED_MESSAGE, RELEASE_POLICY, type ReleasePolicy } from "./policy.js";
 import { approvalState, assertAuthority, authorizedScopeHash, AUTHORITY_MODEL, AuthorityViolation, type EffectiveScope, type ScopeItem } from "./scope.js";
 
 export const SAFETY_NOTICE =
@@ -43,7 +44,7 @@ const VERIFY_BY_CATEGORY: Record<Recommendation["category"], { automated: string
 };
 
 export class PackUnavailableError extends Error {
-  constructor(message: string, readonly code: "not_approved" | "rereview_required" | "scope_changed" | "authority_violation" | "evidence_insufficient") {
+  constructor(message: string, readonly code: "not_approved" | "rereview_required" | "scope_changed" | "authority_violation" | "evidence_insufficient" | "implementation_authority_disabled") {
     super(message);
   }
 }
@@ -52,7 +53,10 @@ export class PackUnavailableError extends Error {
  * Build an execution pack for one recommendation from its immutable approval snapshot. Throws unless the approval is valid for the
  * scope as it stands now AND the snapshot passes the structural authority check (legacy, stale and tampered approvals are refused).
  */
-export function buildPack(run: Run, rec: Recommendation): ExecutionPack {
+export function buildPack(run: Run, rec: Recommendation, policy: ReleasePolicy = RELEASE_POLICY): ExecutionPack {
+  // Dormant in this release: implementation authority is unavailable (see policy.ts). The architecture below is kept, and tested
+  // with an explicit future policy, but no application path can reach it.
+  if (!policy.implementationAuthority) throw new PackUnavailableError(AUTHORITY_DISABLED_MESSAGE, "implementation_authority_disabled");
   const st = approvalState(run, rec);
   if (st.state === "none") throw new PackUnavailableError("Only human-approved recommendations can be exported as execution packs.", "not_approved");
   if (st.state === "legacy") throw new PackUnavailableError(st.reason, "rereview_required");
@@ -236,6 +240,7 @@ export function packToMarkdown(p: ExecutionPack): string {
 }
 
 /** Packs for approvals that are valid for the current scope. Legacy and stale approvals are excluded. */
-export function approvedPacks(run: Run): ExecutionPack[] {
-  return run.recommendations.filter((r) => approvalState(run, r).state === "valid").map((r) => buildPack(run, r));
+export function approvedPacks(run: Run, policy: ReleasePolicy = RELEASE_POLICY): ExecutionPack[] {
+  if (!policy.implementationAuthority) throw new PackUnavailableError(AUTHORITY_DISABLED_MESSAGE, "implementation_authority_disabled");
+  return run.recommendations.filter((r) => approvalState(run, r).state === "valid").map((r) => buildPack(run, r, policy));
 }

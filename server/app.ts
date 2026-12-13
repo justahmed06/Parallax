@@ -2,7 +2,8 @@ import express, { type NextFunction, type Request, type Response } from "express
 import { ProductInputSchema, ProfilePatchSchema, ReviewPatchSchema, type Run, type Statement } from "../shared/schemas.js";
 import { interpret } from "./compat.js";
 import { existingCapabilityCheck } from "./decisions/recommend.js";
-import { approvedPacks, buildPack, packToMarkdown, PackUnavailableError } from "./execution/packs.js";
+import { BriefUnavailableError, briefToMarkdown, buildBrief, selectedBriefs } from "./execution/brief.js";
+import { APPROVAL_MEANING, AUTHORITY_DISABLED_MESSAGE, RELEASE_POLICY } from "./execution/policy.js";
 import { authorizedScope, authorizedScopeHash, effectiveScope, scopeHash, validateAdoption } from "./execution/scope.js";
 import { OlostepClient, OlostepError } from "./olostep/client.js";
 import { executeRun, newRun, type PipelineDeps } from "./research/pipeline.js";
@@ -251,21 +252,23 @@ export function createApi(deps: AppDeps) {
           if (!shown) throw new StoreConflict("Approval must reference the scope you reviewed (scopeHash).", 400, "scope_required");
           if (shown !== current) throw new StoreConflict("The recommendation's effective scope changed since you reviewed it. Review the current scope and decide again.", 409, "scope_changed", { currentHash: current });
         }
-        // Proposal lines are authorized only by explicit adoption, and never for an investigation-only decision (OMEGA-06).
+        // Release policy: approval selects a proposal for further consideration. No generated line can be adopted into an
+        // authorized scope, whatever the client sends; the adoption path is dormant (see execution/policy.ts).
+        if (adopt.length && !RELEASE_POLICY.implementationAuthority) throw new StoreConflict(AUTHORITY_DISABLED_MESSAGE, 400, "authority_unavailable");
         if (status !== "approved" && adopt.length) throw new StoreConflict("Lines can only be adopted when approving.", 400, "invalid_adoption");
-        const adoption = status === "approved" ? validateAdoption(scope, adopt) : null;
+        const adoption = status === "approved" && RELEASE_POLICY.implementationAuthority ? validateAdoption(scope, adopt) : null;
         if (adoption) throw new StoreConflict(adoption.message, 400, adoption.code);
-        // Approval cannot authorize an existing-capability change the evidence does not establish (P1-02 invariant).
+        // A proposal whose existing-capability premise the evidence does not establish cannot be selected as that proposal (P1-02).
         if (status === "approved") {
           const capability = existingCapabilityCheck({ run, registry: new EvidenceRegistry(run.evidence) }, rec);
-          if (!capability.ok) throw new StoreConflict(`This ${rec.category} presumes an existing capability, but ${capability.reason}. It cannot be approved for implementation; review it as an investigation instead.`, 409, "evidence_insufficient");
+          if (!capability.ok) throw new StoreConflict(`This ${rec.category} presumes an existing capability, but ${capability.reason}. It cannot be selected as proposed; review it as an investigation instead.`, 409, "evidence_insufficient");
         }
         const at = new Date().toISOString();
         const cleanNote = cleanText(note, 2_000);
         const adopted = [...new Set(adopt)].sort();
         rec.review = { status, note: cleanNote, reviewedAt: status === "pending" ? null : at };
         rec.approval = status === "approved"
-          ? { scopeHash: current, approvedAt: at, note: cleanNote, authorizedFlagged: [], adopted, authorizedScopeHash: authorizedScopeHash(authorizedScope(scope, adopted)), scope }
+          ? { scopeHash: current, approvedAt: at, note: cleanNote, authorizedFlagged: [], adopted, authorizedScopeHash: authorizedScopeHash(authorizedScope(scope, adopted)), scope, meaning: APPROVAL_MEANING }
           : null;
         rec.reviewHistory = [...(rec.reviewHistory ?? []), { status, note: cleanNote, at, scopeHash: status === "pending" ? null : current }];
         return rec;
@@ -287,26 +290,31 @@ export function createApi(deps: AppDeps) {
     }
   };
 
-  api.get("/runs/:id/packs", async (req, res) => {
+  // Execution packs (implementation authority) are unavailable in this release, in every format, individually and as a bundle.
+  const packsDisabled = (_req: Request, res: Response) => void res.status(403).json({ error: AUTHORITY_DISABLED_MESSAGE, code: "implementation_authority_disabled" });
+  api.get("/runs/:id/packs", packsDisabled);
+  api.get("/runs/:id/packs/:rid", packsDisabled);
+
+  api.get("/runs/:id/briefs", async (req, res) => {
     const run = await loadRun(req, res);
     if (!run) return;
-    const packs = approvedPacks(run);
-    if (!packs.length) return void res.status(404).json({ error: "No currently valid approvals. Approve (or re-review) at least one recommendation in Decisions." });
-    send(res, req.query.format, `parallax-${run.id}-execution-packs`, { schema: "parallax.execution-pack-bundle/v3", runId: run.id, packs },
-      () => packs.map(packToMarkdown).join("\n---\n\n"));
+    const briefs = selectedBriefs(run);
+    if (!briefs.length) return void res.status(404).json({ error: "No current selections. Select (or re-review) at least one proposal in Decisions." });
+    send(res, req.query.format, `parallax-${run.id}-briefs`, { schema: "parallax.product-evolution-brief-bundle/v1", runId: run.id, implementationAuthority: "none", briefs },
+      () => briefs.map(briefToMarkdown).join("\n---\n\n"));
   });
 
-  api.get("/runs/:id/packs/:rid", async (req, res) => {
+  api.get("/runs/:id/briefs/:rid", async (req, res) => {
     const run = await loadRun(req, res);
     if (!run) return;
     const rec = run.recommendations.find((r) => r.id === req.params.rid);
     if (!rec) return void res.status(404).json({ error: "Recommendation not found." });
     try {
-      const pack = buildPack(run, rec);
-      res.setHeader("X-Parallax-Scope-Hash", pack.humanApproval.scopeHash);
-      send(res, req.query.format, `parallax-${run.id}-${rec.id}`, pack, () => packToMarkdown(pack));
+      const brief = buildBrief(run, rec);
+      res.setHeader("X-Parallax-Scope-Hash", brief.humanReview.scopeHash);
+      send(res, req.query.format, `parallax-${run.id}-${rec.id}-brief`, brief, () => briefToMarkdown(brief));
     } catch (err) {
-      if (err instanceof PackUnavailableError) return void res.status(403).json({ error: err.message, code: err.code });
+      if (err instanceof BriefUnavailableError) return void res.status(403).json({ error: err.message, code: err.code });
       throw err;
     }
   });
@@ -316,7 +324,11 @@ export function createApi(deps: AppDeps) {
     if (!run) return;
     res.setHeader("Content-Disposition", `attachment; filename="parallax-${run.id}-research.json"`);
     const { compat, ...record } = interpret(run);
-    res.type("application/json").send(JSON.stringify({ schema: "parallax.research-run/v2", record, currentInterpretation: compat }, null, 2));
+    res.type("application/json").send(JSON.stringify({
+      schema: "parallax.research-run/v2",
+      releasePolicy: { implementationAuthority: "none", notice: "Research record for reference. Approvals in it mean selection for consideration; scope lines, adopted lines and recommendations are not implementation instructions." },
+      record, currentInterpretation: compat,
+    }, null, 2));
   });
 
   api.use((err: Error & { type?: string }, _req: Request, res: Response, _next: NextFunction) => {

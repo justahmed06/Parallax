@@ -4,7 +4,7 @@ One repository and one Node process. Express serves the JSON API and the React c
 production). Shared Zod schemas in `shared/schemas.ts` are the contract between the server, the UI and the exports.
 
 ```
-shared/schemas.ts           Zod schemas + types: input, evidence, profile, matrix, findings, recommendations, run, execution pack, URL safety
+shared/schemas.ts           Zod schemas + types: input, evidence, profile, matrix, findings, recommendations, run, execution pack (dormant), URL safety
 server/
   index.ts                  Process entry: loopback bind check (fails otherwise), orphan recovery, static/Vite serving
   compat.ts                 Read-time interpretation of stored runs (legacy notes, approval states, effective scopes, coverage)
@@ -28,9 +28,11 @@ server/
     pipeline.ts             Orchestrator, run lifecycle, progress, persistence
   decisions/scoring.ts      Transparent priority formula, confidence from grounding
   decisions/recommend.ts    Stage F: matrix-rule + synthesis recommendations, downgrades, ranking
-  execution/scope.ts        Effective scope, scope hash, directive screening, approval state
-  execution/packs.ts        Stage H: execution pack v3 JSON + Markdown from an approval snapshot (authorized scope / context / untrusted research)
-src/                        React UI (Overview, Landscape, Evidence, Decisions, Execution)
+  execution/policy.ts       Release authority policy: implementation authority OFF in this release (frozen; a code change to alter)
+  execution/scope.ts        Effective scope, scope hash, directive screening, selection (approval) state
+  execution/brief.ts        Stage H: Product Evolution Brief JSON + Markdown (trusted / generated / untrusted research), source attribution
+  execution/packs.ts        Dormant: execution pack v3 (implementation authority). Refuses under the release policy; no route reaches it
+src/                        React UI (Overview, Landscape, Evidence, Decisions, Briefs)
 tests/                      Vitest suites; tests/fixtures.ts holds SYNTHETIC mocked provider responses
 ```
 
@@ -87,24 +89,38 @@ discovered, retrieved or synthesized: the server answers `503 missing_credential
 8. **Existing-capability invariant (final boundary).** A recommendation that presumes an existing capability (IMPROVE, PRESERVE, MODIFY,
    REMOVE) needs affirmative, attributable evidence for the specific capability or component it would change. `existingCapabilityCheck`
    (`decisions/recommend.ts`) enforces this on every final recommendation, whatever its origin (matrix rule or provider synthesis), and
-   ignores upstream verdicts, confidence and finding statuses. Human approval and pack export run the same check (409/403
+   ignores upstream verdicts, confidence and finding statuses. Selection and brief export run the same check (409/403
    `evidence_insufficient`), so neither a reviewer nor a stored record can bypass it. The check:
    - **Identifies the target.** The target is the capability dimension the proposal names (only the components named in its title), and
      any residual distinctive words in the title ("… and deploy to production") are a further target. Without a dimension, the title
      must carry at least two distinctive words, and then the whole title is the target. Generic verbs, nouns and modifiers ("provides",
      "app", "data", "workflow", "core") never identify, affirm or deny a capability. A single distinctive word is not enough to identify
      a component: the component's other words must appear in the same clause.
-   - **Takes attributable evidence.** Only verbatim or near-verbatim passages from the product's own sources are used, and all of them
-     are checked, so a denial cannot hide in an uncited passage. Passages about another or an ambiguous entity, user-supplied text and
-     provider citations are excluded. The product's matrix cell must exist and must not be disputed.
+   - **Takes attributable evidence.** Only verbatim or near-verbatim passages from the product's own first-party sources (its repository
+     or website: `self_documentation`, `vendor_marketing`) are used, and all of them are checked, so a denial cannot hide in an uncited
+     passage. Third-party pages about the product (reviews, comparisons, marketplaces, unknown publishers), passages about another or an
+     ambiguous entity, user-supplied text and provider citations are excluded. The product's matrix cell must not be absent or disputed.
+   - **Quantities.** A quantity the proposal presumes ("Improve 500-row import") must be stated by a first-party passage; otherwise it fails.
    - **Requires, per target.** At least one clause containing every one of the target's words, stated affirmatively. A denying clause
      (negation, retirement) blocks the proposal. So does an uncertain one: hedged, planned, deprecated, conditional or hypothetical
      wording, a request or wish, a question, another entity in the clause, or a subject-less negative fragment in the same sentence
      ("Gmail delivery: no."). One component's affirmation never counts for another.
    - **Fails safe.** A failing proposal becomes INVESTIGATE, and the reason and the original proposal are recorded. It is a conservative
      abstention, not a natural-language reading: wording it cannot confirm is treated as unconfirmed.
-   Finding verification uses distinctive terms only, so generic words cannot verify a clause. A finding status can only lower
-   confidence; it never authorizes an existing-capability recommendation.
+   Finding verification uses distinctive terms only, so generic words cannot verify a clause, and a passage stating a different quantity
+   than a clause (10 against 500 rows) counts against it, never for it. Parallax does not reason about units or ranges. A finding status can
+   only lower confidence; it never authorizes an existing-capability recommendation.
+
+### Trust model: evidence, interpretation, proposal, human judgment, implementation
+
+| Layer | What it is | How Parallax represents it |
+|---|---|---|
+| A. Retrieved evidence | A passage actually obtained from a source | Evidence records with URL, page hash, quote location (`verbatim`/`near_verbatim`/…); provider citations are never "retrieved" |
+| B. Source attribution | Who published it, relative to the product | `sourceRole`, owner-based publisher identity; briefs label each item `target_product`, `competitor`, `independent_publisher`, `unknown_publisher`, `provider_generated` or `owner_provided` |
+| C. Proposed interpretation | What research and AI synthesis suggest it means | Findings, matrix cells, proposals: always labelled as generated or rule-derived |
+| D. Evidence assessment | What deterministic checks establish, and what remains uncertain | Verification statuses, confidence basis, existing-capability check. **Provisional and heuristic**: locating a quote proves where the text came from, not that an interpretation is right |
+| E. Human decision | Whether a reviewer thinks a proposal is worth pursuing | Selection bound to a scope hash. It certifies nothing and authorizes no implementation |
+| (F. Implementation) | Changing the product | Outside Parallax in this release, after independent validation |
 
 ### Evidence integrity rules (Genesis, historical)
 
@@ -138,7 +154,30 @@ that a page's own statements are true.
 - **Score**: `2×relevance + 2×impact + 2×evidence − effort − risk` (P1 ≥ 11, P2 ≥ 7). All inputs are 1–3 ordinal estimates; evidence is
   0–3 from confidence.
 
-### Human review and execution
+### Human review and Product Evolution Briefs (release policy)
+
+`execution/policy.ts` sets `RELEASE_POLICY.implementationAuthority = false` (a frozen object; enabling it is a reviewed code change, not a
+setting). Under it:
+
+- **Selection.** The review action `approved` is stored as before but means *selected for further consideration* (`approval.meaning`). It
+  must quote the scope hash the reviewer saw (409 if it changed). Any `adopt` list, on any status, is refused (400 `authority_unavailable`).
+- **Briefs.** `GET /api/runs/:id/briefs[/:rid]` (JSON or Markdown) builds a Product Evolution Brief from the **current** scope for a selection
+  whose hash still matches (403 `not_selected`, `rereview_required`, `scope_changed` or `evidence_insufficient` otherwise). A brief has three
+  trust levels: `trusted` (Parallax's constant handling rules, the owner's constraints, philosophy and objectives, the reviewer's note),
+  `generated` (title, problem, rationale, candidate improvements, acceptance considerations, non-goals, risks: provisional, labelled with
+  their origin) and `evidence` (untrusted excerpts with attribution and quote check). It also lists assumptions to validate, questions for
+  independent investigation and template evaluation criteria. Nothing is read from the stored approval snapshot except its hash, date, note
+  and (as history only) lines adopted under the earlier release, so a tampered snapshot cannot inject content. Markdown wraps the three
+  levels in `<!-- parallax:trusted-instructions -->`, `parallax:generated-proposal` and `parallax:untrusted-research` markers; the heading
+  carries no generated text and all generated and research text is escaped.
+- **Execution packs.** `GET /api/runs/:id/packs[/:rid]` returns 403 `implementation_authority_disabled` in every format. `buildPack` and
+  `approvedPacks` throw the same code unless explicitly given a future policy; only tests do that.
+- **Research export.** `GET /api/runs/:id/export` carries a `releasePolicy` notice: approvals in it are selections, and scope or adopted
+  lines are not instructions.
+
+The implementation-authority model below is kept, and tested, for a future release.
+
+#### Dormant implementation-authority model
 
 Recommendations start as `pending`. The effective scope has three parts: `authorized` (fixed Parallax templates for the decision's authority
 mode, plus the owner's onboarding constraints), `proposals` (every research- or provider-derived action line, keyed, screened and

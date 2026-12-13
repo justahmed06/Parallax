@@ -445,6 +445,8 @@ export const RecommendationSchema = z.object({
       /** Hash of the exact authorized scope (trusted lines plus adopted lines). */
       authorizedScopeHash: z.string().optional(),
       scope: z.unknown(),
+      /** What the approval meant when recorded. Absent: recorded under the earlier implementation-authority release. */
+      meaning: z.literal("selected_for_consideration").optional(),
     })
     .nullable()
     .optional(),

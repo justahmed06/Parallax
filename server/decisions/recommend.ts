@@ -1,7 +1,7 @@
 import { DecisionCategory, type Dimension, type Evidence, type Recommendation } from "../../shared/schemas.js";
 import type { RunContext, SynthesisRec } from "../research/context.js";
 import { isIndependentSource, knownOwnerKey, ownerKey, runOwners } from "../research/provenance.js";
-import { componentEvidence, componentsOf, distinctiveRoots, evidencePolarity, sharesRoot } from "../research/semantics.js";
+import { componentEvidence, componentsOf, distinctiveRoots, evidencePolarity, quantitiesOf, sharesRoot } from "../research/semantics.js";
 import { contentTokens, termSupport } from "../research/text.js";
 import { roleOf } from "../research/verify.js";
 import { computeScore, confidenceFrom, priorityOf, type EvidenceProfile } from "./scoring.js";
@@ -84,9 +84,11 @@ export function existingCapabilityCheck(
   }
 
   // 3. Attributable evidence: every verbatim passage retrieved from the product's own sources (not only those a proposal cites),
-  // so that support is not missed and a denial anywhere in the product's evidence is never ignored.
+  // so that support is not missed and a denial anywhere in the product's evidence is never ignored. First party only: a third-party
+  // page about the product (review, comparison, marketplace, unknown publisher) can be cited as context but never establishes what
+  // the product currently does.
   const pool = ctx.registry.all()
-    .filter((e) => VERBATIM.has(e.grounding) && e.subject === product && !["other_entity", "ambiguous_entity"].includes(e.relation?.verdict ?? ""));
+    .filter((e) => VERBATIM.has(e.grounding) && e.subject === product && isFirstParty(e) && !["other_entity", "ambiguous_entity"].includes(e.relation?.verdict ?? ""));
   for (const t of targets) {
     const ce = componentEvidence(pool.map((e) => ({ id: e.id, passage: e.passage })), t.roots, others);
     if (ce.deniedBy.length) return fail(`${product}'s own evidence denies or retires "${t.text}" (${ce.deniedBy.join(", ")})${ce.affirmedBy.length ? `, while ${ce.affirmedBy.join(", ")} affirms it; the conflict is unresolved` : ""}`);
@@ -97,7 +99,19 @@ export function existingCapabilityCheck(
         : `no passage from ${product}'s own sources affirms "${t.text}" as stated; with no matching capability dimension, the existing capability cannot be separated from the proposed change, so Parallax abstains`);
     }
   }
+  // 4. Quantities in the proposal ("Improve 500-row import") must be stated by the product's own evidence. A different number
+  // (10 rows) is a conflict, and no number at all leaves the quantity unestablished: either way, abstain.
+  const quantities = quantitiesOf(core);
+  if (quantities.length) {
+    const stated = pool.some((e) => quantities.every((q) => quantitiesOf(e.passage).includes(q)));
+    if (!stated) return fail(`the quantity it presumes (${quantities.join(", ")}) is not stated by ${product}'s own sources`);
+  }
   return { ok: true, reason: null, targets: targets.map((t) => t.text) };
+}
+
+/** First-party evidence about the product: its own repository or website (older records without a role: repository documentation). */
+export function isFirstParty(e: Pick<Evidence, "sourceRole" | "classification">): boolean {
+  return e.sourceRole ? e.sourceRole === "self_documentation" || e.sourceRole === "vendor_marketing" : e.classification === "documented";
 }
 
 /** Apply the invariant to a draft: unchanged when satisfied, otherwise an investigation that keeps the proposal for reference. */

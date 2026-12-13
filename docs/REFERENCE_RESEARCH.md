@@ -23,7 +23,7 @@ project. Everything below is a concept-level influence.
 | Cited answers, claim validation | Klue | Every finding and recommendation cites evidence IDs. Stage E validates them mechanically and retrieves provider citations again |
 | Canonical-URL deduplication | competitor-radar | `entityKey` / `siteKey` dedupe competitors and sources by registrable domain or GitHub repo |
 | Coverage awareness | CompeteInsight (coverage gate) | Simplified. Gaps are reported as warnings and produce `partial` run status rather than triggering an extra search loop (budget-conscious) |
-| Agent-consumable deliverables | product-research, competitor-radar reports | Execution packs (Markdown + JSON, schema `parallax.execution-pack/v1`) |
+| Agent-consumable deliverables | product-research, competitor-radar reports | Product Evolution Briefs (Markdown + JSON, schema `parallax.product-evolution-brief/v1`); execution packs were used before this release and are now dormant |
 
 ## Approaches rejected
 
@@ -38,6 +38,22 @@ project. Everything below is a concept-level influence.
   as future work.
 - **Direct page fetching from the Parallax server.** All retrieval goes through Olostep. The server never fetches arbitrary URLs, which removes
   a whole class of SSRF risk.
+
+## Release-boundary review (2026-12-13)
+
+A second, roughly five-minute pass, carried out before the hackathon release. It reused the inspection above and read source through the
+public GitHub API. Read: CompeteInsight's `backend/cg/schemas/research.py`, `orchestrator/pipeline.py` and `agents/research_agents.py`;
+product-research's `SKILL.md`; competitor-radar's `src/analysis-agent.ts`; CompetitorIQ's `src/opportunities.py`. Crayon and Klue were not
+re-inspected: only their public marketing pages were reviewed in the first pass, and no internal capability is inferred from them. Nothing
+was copied and no dependency was added.
+
+| Question | What the references do | What Parallax takes from it |
+|---|---|---|
+| Retrieved evidence vs generated conclusions | CompeteInsight separates `Evidence` (url, `quote`, extracted `fact`) from `Claim` (`supporting_evidence_ids`, `counter_evidence_ids`, `reasoning_summary`). competitor-radar's prompt separates `verified` facts from `analysis`, "label interpretations as analysis". | Evidence, findings and proposals were already distinct records. Briefs now also put generated content in a separately marked, provisional section. |
+| Evidence quality vs semantic correctness | CompeteInsight scores evidence (`confidence`, `authority_score`, `freshness_score`, `relevance_score`). It defaults `Evidence.status` to `"verified"` and lets an LLM red-team set `Claim.verification_status` (`verified`, `needs_evidence`, `challenged`, `rejected`) and rewrite conclusions conservatively. | Rejected again: an AI's review is not verification. Parallax states plainly that locating a quote proves where the text came from, not that an interpretation is correct, and labels its own checks as provisional heuristics. |
+| Automated recommendations vs human decisions | CompeteInsight's `OpportunityRecommendation` carries `next_steps`, `risks` and `confidence`, with no human decision record. CompetitorIQ gives each gap a `confidence_limitation` ("Hypothesis based solely on user-supplied feature lists…"). | Parallax keeps the human selection step and narrows its meaning to "worth considering". Briefs carry explicit assumptions to validate, in the spirit of `confidence_limitation`. |
+| Research outputs vs implementation instructions | None of the references turns research into implementation authority. Their outputs are reports, battlecards, digests or teardown documents. | The deciding input for this release: research outputs stay proposals. Execution packs are dormant, and briefs authorize nothing. |
+| Uncertainty vs confirmed facts | product-research collects everything "not obtained / to be verified" in one `open-questions.md` and forbids pretending in the body. CompeteInsight runs a gap-assessment loop that plans more searches for missing evidence. | Each brief has a single "assumptions requiring validation" list and a "questions for independent investigation" list. Parallax keeps its bounded, budget-conscious coverage warnings instead of an extra search loop. |
 
 ## Licensing
 

@@ -42,20 +42,20 @@ export const api = {
   getRun: (id: string) => call<RunView>(`/runs/${encodeURIComponent(id)}`),
   startRun: (input: ProductInputRaw) => call<{ id: string }>("/runs", { method: "POST", body: JSON.stringify(input) }),
   cancelRun: (id: string) => call<{ ok: boolean }>(`/runs/${encodeURIComponent(id)}/cancel`, { method: "POST", body: "{}" }),
-  review: (id: string, rid: string, status: ReviewStatus, note: string, scopeHash?: string, adopt: string[] = []) =>
+  review: (id: string, rid: string, status: ReviewStatus, note: string, scopeHash?: string) =>
     call<Recommendation & { revision: number }>(`/runs/${encodeURIComponent(id)}/recommendations/${encodeURIComponent(rid)}/review`, {
-      method: "POST", body: JSON.stringify({ status, note, ...(scopeHash ? { scopeHash } : {}), adopt }),
+      method: "POST", body: JSON.stringify({ status, note, ...(scopeHash ? { scopeHash } : {}) }),
     }),
   patchProfile: (id: string, patch: Record<string, string | number>) => call<RunView>(`/runs/${encodeURIComponent(id)}/profile`, { method: "PATCH", body: JSON.stringify(patch) }),
-  packText: async (id: string, rid: string) => {
-    const res = await fetch(`/api/runs/${encodeURIComponent(id)}/packs/${encodeURIComponent(rid)}?format=md`);
+  briefText: async (id: string, rid: string) => {
+    const res = await fetch(`/api/runs/${encodeURIComponent(id)}/briefs/${encodeURIComponent(rid)}?format=md`);
     if (!res.ok) {
       const d = (await res.json().catch(() => ({}))) as { error?: string; code?: string };
-      throw new ApiError(d.error ?? "Pack unavailable", res.status, d.code);
+      throw new ApiError(d.error ?? "Brief unavailable", res.status, d.code);
     }
     return { text: await res.text(), scopeHash: res.headers.get("X-Parallax-Scope-Hash") };
   },
-  packUrl: (id: string, rid: string, format: "md" | "json") => `/api/runs/${encodeURIComponent(id)}/packs/${encodeURIComponent(rid)}?format=${format}`,
-  bundleUrl: (id: string, format: "md" | "json") => `/api/runs/${encodeURIComponent(id)}/packs?format=${format}`,
+  briefUrl: (id: string, rid: string, format: "md" | "json") => `/api/runs/${encodeURIComponent(id)}/briefs/${encodeURIComponent(rid)}?format=${format}`,
+  bundleUrl: (id: string, format: "md" | "json") => `/api/runs/${encodeURIComponent(id)}/briefs?format=${format}`,
   exportUrl: (id: string) => `/api/runs/${encodeURIComponent(id)}/export`,
 };

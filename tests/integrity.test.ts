@@ -8,7 +8,7 @@ import { evidenceProfile, synthesisRecommendations } from "../server/decisions/r
 import { computeScore, confidenceFrom, priorityOf } from "../server/decisions/scoring.js";
 import { EvidenceRegistry } from "../server/research/evidence.js";
 import { capabilityKey, cellFromQuotes, extractionSchema } from "../server/research/investigate.js";
-import { checkComponents, classifyRelation, distinctiveSupport, locateQuote, pageText, polarityToward, statementType, statusFromVerdicts, partialBasis } from "../server/research/semantics.js";
+import { checkComponents, classifyRelation, distinctiveSupport, quantityRelation, locateQuote, pageText, polarityToward, statementType, statusFromVerdicts, partialBasis } from "../server/research/semantics.js";
 import { entityOwners, isIndependentSource, ownerOf, roleFor } from "../server/research/provenance.js";
 import { ABSENCE_ASSERTION, HEDGED, aggregateRetrieval, assessFinding, bestPassage, checkClauses, claimPolarity, polarityRelation } from "../server/research/verify.js";
 
@@ -820,5 +820,34 @@ describe("verification counts only distinctive terms, all of them for full suppo
   it("distinctive support ignores generic words and entity names", () => {
     expect(distinctiveSupport("The app provides data mapping.", "The app imports roster data.", ["Acme"])).toBe(0);
     expect(distinctiveSupport("Acme maps roster fields.", "Roster fields are mapped automatically.", ["Acme"])).toBe(1);
+  });
+});
+
+
+/* ---- release audit: a different quantity never verifies a claim ---- */
+describe("quantity conflicts in finding verification", () => {
+  const owned = (id: string, passage: string) => ev(id, passage, { relation: null });
+  const statusOf = (claim: string, passages: string[]) => {
+    const es = passages.map((p, k) => owned(`Q${k + 1}`, p));
+    return assessFinding(finding(claim, es.map((e) => e.id)), { run: miniRun(es), registry: new EvidenceRegistry(es) }).status;
+  };
+  it.each([
+    ["Acme imports up to 500 rows per roster.", ["Acme imports up to 10 rows per roster."]],
+    ["Acme sends 500 emails per day.", ["Acme sends 50 emails per day through Gmail."]],
+    ["Acme supports 1,000 recipients per batch.", ["Acme supports 100 recipients per batch."]],
+  ])("'%s' ⇐ %j is never supported", (claim, passages) => {
+    expect(statusOf(claim, passages)).not.toBe("supported");
+    expect(statusOf(claim, passages)).not.toBe("partially_supported");
+  });
+  it("matching quantities still verify; a passage without any quantity is not treated as a conflict", () => {
+    expect(statusOf("Acme imports up to 500 rows per roster.", ["Acme imports up to 500 rows per roster."])).toBe("supported");
+    expect(statusOf("Acme supports 1,000 recipients per batch.", ["Acme supports 1000 recipients per batch."])).toBe("supported");
+    expect(statusOf("Acme imports up to 500 rows per roster.", ["Acme imports rows per roster from CSV."])).not.toBe("contradicted");
+  });
+  it("quantityRelation is conservative", () => {
+    expect(quantityRelation("up to 500 rows", "up to 10 rows")).toBe("conflict");
+    expect(quantityRelation("up to 500 rows", "imports rows")).toBe("none");
+    expect(quantityRelation("imports rows", "up to 10 rows")).toBe("none");
+    expect(quantityRelation("1,000 rows.", "1000 rows")).toBe("match");
   });
 });

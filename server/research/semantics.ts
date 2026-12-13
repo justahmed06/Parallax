@@ -52,6 +52,20 @@ const RETIRED = /\b(?:(?:was|were|has been|have been|had been|is being|are being
 /** Deprecated or legacy: may still work, but cannot be read as current, supported capability in either direction. */
 const DEPRECATED = /\b(deprecated|deprecating|legacy (?:feature|option|mode|plan|version))\b/i;
 const NUMBER = /\d[\d,.]*/g;
+/** Quantities stated in a text, normalized ("1,000" → "1000"; trailing punctuation dropped). */
+export const quantitiesOf = (text: string): string[] => [...new Set((text.match(NUMBER) ?? []).map((n) => n.replace(/[,.]+$/, "").replace(/,/g, "")).filter(Boolean))];
+/**
+ * Conservative quantity relation between a claim and a passage. "conflict": both state quantities and none of the claim's appears in
+ * the passage (for example 500 versus 10 rows). Parallax does not reason about units or ranges: it only refuses to treat a passage
+ * stating a different number as support.
+ */
+export function quantityRelation(claim: string, passage: string): "none" | "match" | "conflict" {
+  const c = quantitiesOf(claim);
+  if (!c.length) return "none";
+  const p = new Set(quantitiesOf(passage));
+  if (c.every((n) => p.has(n))) return "match";
+  return p.size ? "conflict" : "none";
+}
 
 export interface Located {
   match: "exact" | "normalized" | "approximate";

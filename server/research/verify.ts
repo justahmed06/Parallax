@@ -3,7 +3,7 @@ import type { RunContext } from "./context.js";
 import { BudgetExceededError, CancelledError } from "./gateway.js";
 import type { InvestigationStats } from "./investigate.js";
 import { classificationForRole, isIndependentSource, knownOwnerKey, ownerKey, pageRecord, publisherOf, redactDiagnostic, retrievalProblem, roleFor, roleLimitation, runOwners, type PageRecord } from "./provenance.js";
-import { distinctiveSupport, evidencePolarity, pageText, polarityToward, type Polarity } from "./semantics.js";
+import { distinctiveSupport, evidencePolarity, quantityRelation, pageText, polarityToward, type Polarity } from "./semantics.js";
 import { cleanText, contentTokens, normalizeForMatch, normalizeName, termSupport } from "./text.js";
 import { scrapePage } from "./understand.js";
 
@@ -77,7 +77,8 @@ export function checkClauses(statement: string, passages: { id: string; passage:
     for (const p of sorted) {
       // Only distinctive terms count: shared generic words ("app", "data", "provides") never support a clause (P1-02 invariant).
       const s = distinctiveSupport(text, p.passage, ignore);
-      const rel = polarityRelation(cp, evidencePolarity(p, text, ignore));
+      // A passage stating a different quantity (10 rows against a claimed 500) never supports the clause; it counts against it.
+      const rel = quantityRelation(text, p.passage) === "conflict" ? "opposes" : polarityRelation(cp, evidencePolarity(p, text, ignore));
       const slot = rel === "agrees" ? best : rel === "weak" ? weak : opposing;
       if (s > slot.support + 1e-9) { slot.id = p.id; slot.support = s; }
     }

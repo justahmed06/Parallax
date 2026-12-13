@@ -53,7 +53,7 @@ Icons are `aria-hidden`; every icon-only control (`IconButton`) requires an acce
 - **Entrance:** minimal header (logo, key status), hero and the onboarding card.
 - **Workspace:** a floating smoked-glass sidebar from 1024 px (logo, research identity, status and coverage, five views, ledger, new
   research). Below 1024 px a top bar with a disclosure menu (`aria-expanded`, `aria-controls`, Escape closes and returns focus).
-- Views: Overview, Landscape, Evidence, Decisions, Execution. No settings or account menus exist, because those features do not.
+- Views: Overview, Landscape, Evidence, Decisions, Briefs (route id `execution`). No settings or account menus exist, because those features do not.
 - **Skip link** is the first Tab stop; it focuses `<main tabindex="-1">` and does not change the hash route.
 
 ## Onboarding

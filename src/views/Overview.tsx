@@ -89,7 +89,7 @@ function ProfileEditor({ run, onSaved, onClose }: { run: RunView; onSaved: (r: R
       ))}
       {err && <p role="alert" className="text-sm text-crimson-text">{err}</p>}
       <p className="text-xs text-sage-dim">Your edits are saved as user-provided statements. Observed evidence is kept unchanged.</p>
-      {approved > 0 && <Notice tone="amber" icon="warning">Editing the profile changes the scope of approved recommendations. Their approvals will need to be reviewed again before export.</Notice>}
+      {approved > 0 && <Notice tone="amber" icon="warning">Editing the profile changes the selected proposals. They will need to be selected again before their briefs can be exported.</Notice>}
       <div className="flex gap-2">
         <Button type="submit" variant="primary" disabled={busy}>Save profile</Button>
         <Button variant="quiet" onClick={onClose}>Cancel</Button>
@@ -192,7 +192,7 @@ export function Overview({ run, onRun, go }: { run: RunView; onRun: (r: RunView)
       {top.length > 0 && (
         <section>
           <SectionHeading eyebrow="Top recommendations" title="Where to focus">
-            Ranked by a transparent score of ordinal estimates. None of them becomes work until you approve its exact scope.
+            Ranked by a transparent score of ordinal estimates. They are proposals for independent assessment; selecting one exports a brief, not an instruction to implement.
           </SectionHeading>
           <ol className="grid gap-4 md:grid-cols-3">
             {top.map((r, i) => (
@@ -203,7 +203,7 @@ export function Overview({ run, onRun, go }: { run: RunView; onRun: (r: RunView)
                 </div>
                 <h3 className="ui-heading mt-3 text-lg text-ivory [overflow-wrap:anywhere]">{r.title}</h3>
                 <p className="mt-2 line-clamp-4 text-sm leading-relaxed text-sage">{r.problem}</p>
-                <p className="metric mt-auto pt-4 text-[0.68rem] text-sage-dim">{r.priority} · {r.confidence} confidence · {c.approvals[r.id]?.state === "valid" ? "approved" : c.approvals[r.id]?.state === "legacy" ? "approved (re-review to export)" : c.approvals[r.id]?.state === "stale" ? "approval stale" : r.review.status}</p>
+                <p className="metric mt-auto pt-4 text-[0.68rem] text-sage-dim">{r.priority} · {r.confidence} confidence · {c.approvals[r.id]?.state === "valid" ? "selected" : c.approvals[r.id]?.state === "legacy" ? "approved (re-review to export)" : c.approvals[r.id]?.state === "stale" ? "selection stale" : r.review.status}</p>
               </li>
             ))}
           </ol>

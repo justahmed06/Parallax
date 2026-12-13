@@ -67,57 +67,69 @@ describe("API security", () => {
 });
 
 describe("human review and execution packs", () => {
-  it("requires explicit approval before exporting packs", async () => {
+  // Release policy (supersedes the execution-pack export contract): selection exports Product Evolution Briefs; execution packs
+  // and adoption are unavailable on every route. Selection still binds the reviewed scope hash, exactly as approval did.
+  it("requires explicit selection before exporting briefs; execution packs are unavailable", async () => {
     const a = app();
     const created = await request(a).post("/api/runs").set(H).send(body);
     expect(created.status).toBe(202);
     const run = await waitDone(a, created.body.id);
     expect(run.recommendations.length).toBeGreaterThan(0);
-    const rec = run.recommendations[0]!;
+    const rec = run.recommendations.find((r) => r.category !== "INVESTIGATE") ?? run.recommendations[0]!;
 
-    expect((await request(a).get(`/api/runs/${run.id}/packs/${rec.id}`).set(H)).status).toBe(403);
-    expect((await request(a).get(`/api/runs/${run.id}/packs`).set(H)).status).toBe(404);
+    expect((await request(a).get(`/api/runs/${run.id}/briefs/${rec.id}`).set(H)).status).toBe(403);
+    expect((await request(a).get(`/api/runs/${run.id}/briefs`).set(H)).status).toBe(404);
 
     const bad = await request(a).post(`/api/runs/${run.id}/recommendations/${rec.id}/review`).set(H).send({ status: "shipped" });
     expect(bad.status).toBe(400);
 
-    // Approval without the reviewed scope hash is refused (OMEGA-05).
+    // Selection without the reviewed scope hash is refused (OMEGA-05).
     expect((await request(a).post(`/api/runs/${run.id}/recommendations/${rec.id}/review`).set(H).send({ status: "approved" })).status).toBe(400);
-    const view = (run as Run & { compat: { scopes: Record<string, { hash: string; scope: { authority: string; proposals: { key: string; section: string; text: string }[] } }> } }).compat.scopes[rec.id]!;
+    const view = (run as Run & { compat: { scopes: Record<string, { hash: string; scope: { proposals: { key: string; section: string }[] } }> } }).compat.scopes[rec.id]!;
     const hash = view.hash;
-    // Implement-mode decisions authorize only proposal lines the owner adopts; investigations adopt nothing (Final Strike).
-    const adopt = view.scope.authority === "implement" ? view.scope.proposals.filter((p) => p.section === "implementation" && !/^Original /.test(p.text)).map((p) => p.key).slice(0, 1) : [];
-    if (view.scope.authority === "implement") {
-      const none = await request(a).post(`/api/runs/${run.id}/recommendations/${rec.id}/review`).set(H).send({ status: "approved", scopeHash: hash });
-      expect(none.status).toBe(400);
-      expect(none.body.code).toBe("nothing_authorized");
+    const line = view.scope.proposals.find((p) => p.section === "implementation");
+    if (line) {
+      const adopt = await request(a).post(`/api/runs/${run.id}/recommendations/${rec.id}/review`).set(H).send({ status: "approved", scopeHash: hash, adopt: [line.key] });
+      expect(adopt.status).toBe(400);
+      expect(adopt.body.code).toBe("authority_unavailable");
     }
-    const ok = await request(a).post(`/api/runs/${run.id}/recommendations/${rec.id}/review`).set(H).send({ status: "approved", note: "Go <b>ahead</b>", scopeHash: hash, adopt });
+    const ok = await request(a).post(`/api/runs/${run.id}/recommendations/${rec.id}/review`).set(H).send({ status: "approved", note: "Go <b>ahead</b>", scopeHash: hash });
+    expect(ok.status).toBe(200);
     expect(ok.body.review.status).toBe("approved");
     expect(ok.body.approval.scopeHash).toBe(hash);
+    expect(ok.body.approval.meaning).toBe("selected_for_consideration");
     expect(ok.body.review.note).toBe("Go ahead");
 
-    const json = await request(a).get(`/api/runs/${run.id}/packs/${rec.id}?format=json`).set(H);
-    expect(json.status).toBe(200);
-    const pack = JSON.parse(json.text);
-    expect(pack.schema).toBe("parallax.execution-pack/v3");
-    expect(pack.humanApproval.scopeHash).toBe(hash);
-    expect(pack.humanApproval.status).toBe("approved");
-    expect(pack.humanApproval.adoptedProposals).toEqual(adopt);
-    for (const k of ["authority", "authorizedScope", "context", "evidence", "humanApproval", "safetyNotice"]) expect(pack).toHaveProperty(k);
-    for (const k of ["implementation", "inScope", "nonGoals", "constraints", "acceptanceCriteria", "verificationPlan", "hash", "mode"]) expect(pack.authorizedScope).toHaveProperty(k);
-    for (const k of ["objective", "productContext", "problemStatement", "decision", "proposalsNotAdopted", "unresolvedAssumptions"]) expect(pack.context).toHaveProperty(k);
-    expect(pack.context.trust).toBe("non_authoritative");
+    // Execution packs: refused in every format, individually and as a bundle, even for a valid selection.
+    for (const url of [`/packs/${rec.id}`, `/packs/${rec.id}?format=md`, `/packs/${rec.id}?format=json`, "/packs", "/packs?format=md"]) {
+      const r = await request(a).get(`/api/runs/${run.id}${url}`).set(H);
+      expect(r.status).toBe(403);
+      expect(r.body.code).toBe("implementation_authority_disabled");
+    }
 
-    const md = await request(a).get(`/api/runs/${run.id}/packs?format=md`).set(H);
+    const json = await request(a).get(`/api/runs/${run.id}/briefs/${rec.id}?format=json`).set(H);
+    expect(json.status).toBe(200);
+    const brief = JSON.parse(json.text);
+    expect(brief.schema).toBe("parallax.product-evolution-brief/v1");
+    expect(brief.releasePolicy.implementationAuthority).toBe("none");
+    expect(brief.humanReview.status).toBe("selected_for_consideration");
+    expect(brief.humanReview.scopeHash).toBe(hash);
+    for (const k of ["trusted", "generated", "assessment", "assumptionsToValidate", "questionsForInvestigation", "proposedEvaluationCriteria", "evidence", "safetyNotice"]) expect(brief).toHaveProperty(k);
+    expect(brief).not.toHaveProperty("authorizedScope");
+    expect(brief.generated.trust).toBe("provisional_generated");
+    expect(brief.assessment.provisional).toBe(true);
+    expect(brief.evidence.every((e: { trust: string; attribution: string }) => e.trust === "untrusted_external" && !!e.attribution)).toBe(true);
+
+    const md = await request(a).get(`/api/runs/${run.id}/briefs?format=md`).set(H);
     expect(md.status).toBe(200);
     expect(md.headers["content-type"]).toMatch(/markdown/);
-    for (let i = 1; i <= 4; i++) expect(md.text).toMatch(new RegExp(`## ${i}\\. `));
-    for (const m of ["authorized-scope", "context", "untrusted-research"]) expect(md.text).toContain(`parallax:${m}`);
+    for (let i = 1; i <= 8; i++) expect(md.text).toMatch(new RegExp(`## ${i}\\. `));
+    for (const m of ["trusted-instructions", "generated-proposal", "untrusted-research"]) expect(md.text).toContain(`parallax:${m}`);
+    expect(md.text).not.toContain("parallax:authorized-scope");
 
     // Rejection removes it from exports
     await request(a).post(`/api/runs/${run.id}/recommendations/${rec.id}/review`).set(H).send({ status: "rejected" });
-    expect((await request(a).get(`/api/runs/${run.id}/packs`).set(H)).status).toBe(404);
+    expect((await request(a).get(`/api/runs/${run.id}/briefs`).set(H)).status).toBe(404);
   }, 30_000);
 
   it("allows editing the product profile as user statements", async () => {
