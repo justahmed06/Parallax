@@ -8,7 +8,7 @@ import { evidenceProfile, synthesisRecommendations } from "../server/decisions/r
 import { computeScore, confidenceFrom, priorityOf } from "../server/decisions/scoring.js";
 import { EvidenceRegistry } from "../server/research/evidence.js";
 import { capabilityKey, cellFromQuotes, extractionSchema } from "../server/research/investigate.js";
-import { checkComponents, classifyRelation, locateQuote, pageText, polarityToward, statementType, statusFromVerdicts, partialBasis } from "../server/research/semantics.js";
+import { checkComponents, classifyRelation, distinctiveSupport, locateQuote, pageText, polarityToward, statementType, statusFromVerdicts, partialBasis } from "../server/research/semantics.js";
 import { entityOwners, isIndependentSource, ownerOf, roleFor } from "../server/research/provenance.js";
 import { ABSENCE_ASSERTION, HEDGED, aggregateRetrieval, assessFinding, bestPassage, checkClauses, claimPolarity, polarityRelation } from "../server/research/verify.js";
 
@@ -793,5 +793,32 @@ describe("P1-02 polarity: verification and synthesized recommendations respect d
     it("ADD and INVESTIGATE proposals are not subject to the presumption check", () => {
       expect(synth("ADD", "Add data mapping", [own("S10", DENIAL, "denies_component")]).category).toBe("ADD");
     });
+  });
+});
+
+
+/* ---- P1-02 invariant at the verification layer: generic vocabulary and other components never verify a claim ---- */
+describe("verification counts only distinctive terms, all of them for full support", () => {
+  const owned = (id: string, passage: string) => ev(id, passage, { relation: null });
+  const statusOf = (claim: string, passage: string) => {
+    const e = owned("G1", passage);
+    return assessFinding(finding(claim, ["G1"]), { run: miniRun([e]), registry: new EvidenceRegistry([e]) }).status;
+  };
+  it.each([
+    ["The app provides data mapping.", "The app imports roster data from CSV.", "unsupported"],
+    ["Acme provides data mapping.", "Acme provides data import from CSV files.", "unsupported"],
+    // Finding statuses use the existing threshold (half of the distinctive terms). They can only lower confidence, never authorize:
+    // the final-boundary invariant still refuses "Improve email delivery tracking" on this passage (pipeline.test.ts).
+    ["Acme tracks email delivery.", "Acme sends each certificate by email.", "supported"],
+    ["Acme provides data mapping.", "The app imports roster data from CSV, but the app does not provide data mapping.", "contradicted"],
+    ["Acme provides data mapping.", "The app does not provide data mapping, but the app imports roster data from CSV.", "contradicted"],
+    ["Acme maps roster data to certificate fields.", "Acme maps roster data to certificate fields automatically.", "supported"],
+    ["Acme imports roster data from CSV.", "The app imports roster data from CSV, but the app does not provide data mapping.", "supported"],
+  ])("'%s' ⇐ '%s' → %s", (claim, passage, expected) => {
+    expect(statusOf(claim, passage)).toBe(expected);
+  });
+  it("distinctive support ignores generic words and entity names", () => {
+    expect(distinctiveSupport("The app provides data mapping.", "The app imports roster data.", ["Acme"])).toBe(0);
+    expect(distinctiveSupport("Acme maps roster fields.", "Roster fields are mapped automatically.", ["Acme"])).toBe(1);
   });
 });

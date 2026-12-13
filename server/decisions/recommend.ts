@@ -1,7 +1,7 @@
 import { DecisionCategory, type Dimension, type Evidence, type Recommendation } from "../../shared/schemas.js";
 import type { RunContext, SynthesisRec } from "../research/context.js";
 import { isIndependentSource, knownOwnerKey, ownerKey, runOwners } from "../research/provenance.js";
-import { evidencePolarity } from "../research/semantics.js";
+import { componentEvidence, componentsOf, distinctiveRoots, evidencePolarity, sharesRoot } from "../research/semantics.js";
 import { contentTokens, termSupport } from "../research/text.js";
 import { roleOf } from "../research/verify.js";
 import { computeScore, confidenceFrom, priorityOf, type EvidenceProfile } from "./scoring.js";
@@ -27,6 +27,102 @@ function countGrounding(ctx: Pick<RunContext, "registry">, ids: string[]) {
 const INDEPENDENT = new Set(["independent_coverage", "user_review"]);
 /** Categories that presume the product already has the capability they act on. */
 const PRESUMES_CAPABILITY = new Set<string>(["IMPROVE", "PRESERVE", "MODIFY", "REMOVE"]);
+
+/* ============================================================================================================================
+ * INVARIANT (P1-02): a recommendation that presumes an existing capability (IMPROVE, PRESERVE, MODIFY, REMOVE) must have
+ * affirmative, attributable evidence — the product's own retrieved sources, in a clause that carries every distinctive term of
+ * the specific capability or component it would change — and no denial, retirement, hedge or plan for that component in the
+ * product's evidence. It is enforced at the final recommendation boundary (decide), again at approval and at export, and it
+ * ignores upstream classifications, provider categories, confidence and finding statuses. When the component cannot be
+ * identified or the evidence is ambiguous, the recommendation abstains: it becomes INVESTIGATE with the reason recorded.
+ * ========================================================================================================================== */
+const VERBATIM = new Set<Evidence["grounding"]>(["verbatim", "near_verbatim"]);
+const LEAD_VERB = /^(?:investigate|add|improve|modify|remove|preserve|strengthen|extend|enhance|keep|protect|refine|expand|polish|upgrade|fix)\s*:?\s*/i;
+
+export interface CapabilityCheck { ok: boolean; reason: string | null; targets: string[] }
+
+export function existingCapabilityCheck(
+  ctx: Pick<RunContext, "registry" | "run">,
+  rec: { category: string; title: string; dimensionId?: string | null; evidenceIds: string[] },
+): CapabilityCheck {
+  if (!PRESUMES_CAPABILITY.has(rec.category)) return { ok: true, reason: null, targets: [] };
+  const { run } = ctx;
+  const product = run.input.name;
+  const others = run.competitors.map((c) => c.name);
+  const names = [product, ...others];
+  const core = rec.title.replace(LEAD_VERB, "").trim();
+  const titleRoots = distinctiveRoots(core, names);
+  const dim = (rec.dimensionId ? run.dimensions.find((d) => d.id === rec.dimensionId) : undefined) ?? run.dimensions.find((d) => termSupport(d.name, rec.title) >= 0.5);
+
+  // 1. Identify the specific capability or component the recommendation would change.
+  let targets: { text: string; roots: string[] }[];
+  if (dim) {
+    // A single distinctive word is too weak an identifier ("data mapping" → "map" would match "maps seats to tables"): such a
+    // component must also carry its other content words in the same clause.
+    const comps = componentsOf(dim.name)
+      .map((text) => {
+        const roots = distinctiveRoots(text, names);
+        return { text, roots: roots.length === 1 ? [...new Set([...roots, ...distinctiveRoots(text, names, { keepGeneric: true })])] : roots };
+      })
+      .filter((c) => c.roots.length);
+    const named = comps.filter((c) => sharesRoot(titleRoots, c.roots));
+    targets = named.length ? named : comps;
+    const residual = titleRoots.filter((r) => !targets.some((t) => sharesRoot(t.roots, [r])));
+    if (residual.length) targets.push({ text: core, roots: residual });
+  } else {
+    targets = titleRoots.length >= 2 ? [{ text: core, roots: titleRoots }] : [];
+  }
+  const fail = (reason: string) => ({ ok: false, reason, targets: targets.map((t) => t.text) });
+  if (!targets.length || targets.some((t) => !t.roots.length)) {
+    return fail(`the capability or component it would change cannot be identified reliably from "${rec.title}"`);
+  }
+
+  // 2. The matrix must not show the capability absent or disputed.
+  const cell = dim ? run.matrix.find((m) => m.entityId === "product" && m.dimensionId === dim.id) : undefined;
+  if (cell && (cell.status === "absent" || cell.status === "disputed")) {
+    return fail(`the capability matrix shows "${dim!.name}" as ${cell.status === "absent" ? "not supported" : "both described and denied"} for ${product}`);
+  }
+
+  // 3. Attributable evidence: every verbatim passage retrieved from the product's own sources (not only those a proposal cites),
+  // so that support is not missed and a denial anywhere in the product's evidence is never ignored.
+  const pool = ctx.registry.all()
+    .filter((e) => VERBATIM.has(e.grounding) && e.subject === product && !["other_entity", "ambiguous_entity"].includes(e.relation?.verdict ?? ""));
+  for (const t of targets) {
+    const ce = componentEvidence(pool.map((e) => ({ id: e.id, passage: e.passage })), t.roots, others);
+    if (ce.deniedBy.length) return fail(`${product}'s own evidence denies or retires "${t.text}" (${ce.deniedBy.join(", ")})${ce.affirmedBy.length ? `, while ${ce.affirmedBy.join(", ")} affirms it; the conflict is unresolved` : ""}`);
+    if (ce.uncertainBy.length) return fail(`${product}'s evidence about "${t.text}" is hedged, planned, deprecated or not attributable to ${product} alone (${ce.uncertainBy.join(", ")})`);
+    if (!ce.affirmedBy.length) {
+      return fail(dim
+        ? `no passage from ${product}'s own sources affirms "${t.text}" specifically; shared generic terms or other components do not count`
+        : `no passage from ${product}'s own sources affirms "${t.text}" as stated; with no matching capability dimension, the existing capability cannot be separated from the proposed change, so Parallax abstains`);
+    }
+  }
+  return { ok: true, reason: null, targets: targets.map((t) => t.text) };
+}
+
+/** Apply the invariant to a draft: unchanged when satisfied, otherwise an investigation that keeps the proposal for reference. */
+function enforceInvariant(ctx: Pick<RunContext, "registry" | "run">, d: Draft): { draft: Draft; downgraded: boolean } {
+  const check = existingCapabilityCheck(ctx, d);
+  if (check.ok) return { draft: d, downgraded: false };
+  const scope = investigationScope(d.problem || d.title);
+  return {
+    downgraded: true,
+    draft: {
+      ...d,
+      category: "INVESTIGATE",
+      title: `Investigate: ${d.title.replace(LEAD_VERB, "")}`,
+      fieldOrigin: "parallax_investigation",
+      originalProposal: d.originalProposal ?? { category: d.category, title: d.title, implementationDirection: d.implementationDirection, acceptanceCriteria: d.acceptanceCriteria },
+      downgradeNote: `Originally proposed as ${d.category}; downgraded to INVESTIGATE because ${check.reason}. The original implementation proposal is kept for reference only and is not part of any approvable scope.`,
+      implementationDirection: scope.implementationDirection,
+      acceptanceCriteria: scope.acceptanceCriteria,
+      nonGoals: scope.nonGoals,
+      effort: scope.effort,
+      risk: 1,
+      basis: { ...d.basis, effort: "S — investigation only.", risk: "1 — investigation only; no product change." },
+    },
+  };
+}
 
 /**
  * What the product's own grounded evidence says about a capability, using the shared interpretation (evidencePolarity) that the
@@ -209,7 +305,8 @@ export function matrixRecommendations(ctx: RunContext): Draft[] {
       });
     }
   }
-  return drafts.slice(0, 5);
+  // Matrix rules pass through the same existing-capability invariant as every other route.
+  return drafts.slice(0, 5).map((d) => enforceInvariant(ctx, d).draft);
 }
 
 /** Validate and normalize synthesis recommendations. Unsupported ones are downgraded to INVESTIGATE. */
@@ -227,24 +324,8 @@ export function synthesisRecommendations(ctx: RunContext, recs: SynthesisRec[]):
     if ((grounded === 0 || profile.contradicted) && !["INVESTIGATE", "AVOID"].includes(category)) {
       reason = profile.contradicted ? "a related finding is contradicted by grounded evidence" : `no grounded evidence supports it${providerOnly ? " (provider-attributed sources only)" : ""}`;
     } else if (PRESUMES_CAPABILITY.has(category)) {
-      // IMPROVE / PRESERVE / MODIFY / REMOVE act on a capability the product must already have (P1-02): require grounded,
-      // affirmative evidence of it from the product's own sources, consistent with the matrix cell for that capability.
-      const name = ctx.run.input.name;
-      const subject = r.title.replace(/^(add|improve|modify|remove|preserve|strengthen|extend|enhance|keep|protect)\s*:?\s*/i, "").trim() || r.problem;
-      const dim = ctx.run.dimensions.find((d) => termSupport(d.name, r.title) >= 0.5);
-      const cell = dim ? ctx.run.matrix.find((m) => m.entityId === "product" && m.dimensionId === dim.id) : undefined;
-      const o = ownCapabilityEvidence(ctx, r.evidenceIds, subject);
-      if (cell && (cell.status === "absent" || cell.status === "disputed")) {
-        reason = `the capability matrix shows "${dim!.name}" as ${cell.status === "absent" ? "not supported" : "both described and denied"} for ${name}`;
-      } else if (o.denied && o.affirmed) {
-        reason = `${name}'s own cited sources both affirm and deny "${subject}" (contradictory evidence)`;
-      } else if (o.denied) {
-        reason = `${name}'s own cited sources state that it does not have "${subject}"; there is no existing capability to ${category.toLowerCase()}`;
-      } else if (!o.affirmed) {
-        reason = o.count
-          ? `${name}'s own cited sources do not clearly establish that it has "${subject}" (ambiguous or unrelated wording)`
-          : `no cited source from ${name} itself establishes that it has "${subject}"; a ${category} proposal presumes an existing capability`;
-      }
+      const check = existingCapabilityCheck(ctx, { category, title: r.title, dimensionId: null, evidenceIds: r.evidenceIds });
+      if (!check.ok) reason = check.reason;
     }
     if (reason) {
       downgradeNote = `Originally proposed as ${category}; downgraded to INVESTIGATE because ${reason}. The original implementation proposal is kept for reference only and is not part of any approvable scope.`;
@@ -307,6 +388,13 @@ export function decide(ctx: RunContext): void {
   for (const d of [...synth.drafts, ...matrixRecommendations(ctx)]) {
     if (!merged.some((m) => similar(m, d, run.dimensions))) merged.push(d);
   }
+  // Final recommendation boundary: whatever route produced a draft, the existing-capability invariant is enforced here.
+  let boundaryDowngrades = 0;
+  for (let k = 0; k < merged.length; k++) {
+    const r = enforceInvariant(ctx, merged[k]!);
+    if (r.downgraded) boundaryDowngrades++;
+    merged[k] = r.draft;
+  }
   const recs: Recommendation[] = merged.map((d) => {
     const { confidence, basis } = confidenceFrom(evidenceProfile(ctx, d.evidenceIds));
     const score = computeScore({ relevance: d.relevance, impact: d.impact, confidence, effort: d.effort, risk: d.risk });
@@ -319,7 +407,7 @@ export function decide(ctx: RunContext): void {
   });
   recs.sort((a, b) => b.score.total - a.score.total);
   run.recommendations = recs.slice(0, MAX_RECOMMENDATIONS).map((r, i) => ({ ...r, id: `R${i + 1}` }));
-  if (run.verification) run.verification.recommendationsDowngraded = synth.downgraded;
+  if (run.verification) run.verification.recommendationsDowngraded = synth.downgraded + boundaryDowngrades;
 
   // Profile strengths/unknowns from verified findings
   if (run.profile) {
@@ -330,5 +418,5 @@ export function decide(ctx: RunContext): void {
     run.profile.unknowns.push(...unknownDims.map((d) => `Whether ${run.input.name} supports "${d.name}" (no retrieved source mentions it).`));
     run.profile.unknowns.push(...run.findings.filter((f) => f.kind === "unknown").map((f) => f.statement));
   }
-  ctx.progress("decide", `Prioritized ${run.recommendations.length} recommendation(s); ${synth.downgraded} downgraded for insufficient evidence.`);
+  ctx.progress("decide", `Prioritized ${run.recommendations.length} recommendation(s); ${synth.downgraded + boundaryDowngrades} downgraded for insufficient evidence.`);
 }

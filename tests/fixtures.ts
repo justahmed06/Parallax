@@ -145,7 +145,11 @@ export function mockFetch(overrides: Partial<Record<string, Handler>> = {}): { f
           ],
           recommendations: [
             { title: "Add a correction and resend workflow", category: "ADD", problem: "Typos require manual resends.", rationale: "Reported pain point.", expected_value: "Saves time.", effort: "M", impact: "high", risks: "", dependencies: [], invalidated_if: ["Users rarely make typos."], implementation_direction: "Allow editing a recipient row and resending only that certificate.", acceptance_criteria: ["A single certificate can be corrected and resent."], non_goals: ["Bulk redesign."], evidence_ids: ["E99"] },
+            // Presumes offline generation but cites only the lead paragraph (E02), which never mentions it: the existing-capability
+            // invariant must downgrade it to INVESTIGATE.
             { title: "Preserve offline-first generation", category: "PRESERVE", problem: "Offline operation is distinctive.", rationale: "Grounded in README.", expected_value: "Privacy.", effort: "S", impact: "medium", risks: "", dependencies: [], invalidated_if: [], implementation_direction: "Keep generation local.", acceptance_criteria: ["Generation works with network disabled."], non_goals: [], evidence_ids: ["E02"] },
+            // Legitimately supported: E09 is the product's own passage "Bulk certificate generation from Excel or CSV files."
+            { title: "Preserve bulk certificate generation", category: "PRESERVE", problem: "Spreadsheet-driven bulk generation is the core workflow.", rationale: "Documented in the README.", expected_value: "Protects the core workflow.", effort: "S", impact: "medium", risks: "", dependencies: [], invalidated_if: [], implementation_direction: "Add regression tests for bulk generation from Excel and CSV files.", acceptance_criteria: ["Bulk generation from Excel and CSV files is covered by automated tests."], non_goals: [], evidence_ids: ["E09"] },
           ],
         }),
       } } };

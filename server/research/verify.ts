@@ -3,7 +3,7 @@ import type { RunContext } from "./context.js";
 import { BudgetExceededError, CancelledError } from "./gateway.js";
 import type { InvestigationStats } from "./investigate.js";
 import { classificationForRole, isIndependentSource, knownOwnerKey, ownerKey, pageRecord, publisherOf, redactDiagnostic, retrievalProblem, roleFor, roleLimitation, runOwners, type PageRecord } from "./provenance.js";
-import { evidencePolarity, pageText, polarityToward, type Polarity } from "./semantics.js";
+import { distinctiveSupport, evidencePolarity, pageText, polarityToward, type Polarity } from "./semantics.js";
 import { cleanText, contentTokens, normalizeForMatch, normalizeName, termSupport } from "./text.js";
 import { scrapePage } from "./understand.js";
 
@@ -75,7 +75,8 @@ export function checkClauses(statement: string, passages: { id: string; passage:
     const weak = { id: null as string | null, support: 0 };
     const opposing = { id: null as string | null, support: 0 };
     for (const p of sorted) {
-      const s = termSupport(text, p.passage);
+      // Only distinctive terms count: shared generic words ("app", "data", "provides") never support a clause (P1-02 invariant).
+      const s = distinctiveSupport(text, p.passage, ignore);
       const rel = polarityRelation(cp, evidencePolarity(p, text, ignore));
       const slot = rel === "agrees" ? best : rel === "weak" ? weak : opposing;
       if (s > slot.support + 1e-9) { slot.id = p.id; slot.support = s; }
@@ -318,7 +319,8 @@ export async function verify(ctx: RunContext, stats: InvestigationStats): Promis
       const role = roleFor(url, null, entityUrls);
       for (const s of t.statements) {
         const best = bestPassage(s.text, page.markdown);
-        const lexical = best.support >= RETRIEVAL_THRESHOLD ? "supported" : best.support >= RETRIEVAL_PARTIAL_THRESHOLD ? "partially_supported" : "unsupported";
+        const distinctive = distinctiveSupport(s.text, best.passage, entityNames);
+        const lexical = distinctive >= RETRIEVAL_THRESHOLD ? "supported" : distinctive >= RETRIEVAL_PARTIAL_THRESHOLD ? "partially_supported" : "unsupported";
         // Polarity-aware (shared interpretation): a best passage that denies what the claim affirms contradicts it.
         const polarity = lexical === "unsupported" ? "agrees" : polarityRelation(claimPolarity(s.text, entityNames), polarityToward(best.passage, s.text, entityNames));
         const status: RetrievalOutcome["status"] = polarity === "opposes" ? (lexical === "supported" ? "contradicted" : "unsupported") : polarity === "weak" && lexical === "supported" ? "partially_supported" : lexical;

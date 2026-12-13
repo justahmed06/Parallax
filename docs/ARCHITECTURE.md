@@ -84,6 +84,27 @@ discovered, retrieved or synthesized: the server answers `503 missing_credential
    or contradicted linked results lower it.
 7. **Downgrades.** Unsupported or contradicted synthesis proposals become investigation-only scopes; the original is kept as
    `originalProposal`, outside any approvable scope.
+8. **Existing-capability invariant (final boundary).** A recommendation that presumes an existing capability (IMPROVE, PRESERVE, MODIFY,
+   REMOVE) needs affirmative, attributable evidence for the specific capability or component it would change. `existingCapabilityCheck`
+   (`decisions/recommend.ts`) enforces this on every final recommendation, whatever its origin (matrix rule or provider synthesis), and
+   ignores upstream verdicts, confidence and finding statuses. Human approval and pack export run the same check (409/403
+   `evidence_insufficient`), so neither a reviewer nor a stored record can bypass it. The check:
+   - **Identifies the target.** The target is the capability dimension the proposal names (only the components named in its title), and
+     any residual distinctive words in the title ("… and deploy to production") are a further target. Without a dimension, the title
+     must carry at least two distinctive words, and then the whole title is the target. Generic verbs, nouns and modifiers ("provides",
+     "app", "data", "workflow", "core") never identify, affirm or deny a capability. A single distinctive word is not enough to identify
+     a component: the component's other words must appear in the same clause.
+   - **Takes attributable evidence.** Only verbatim or near-verbatim passages from the product's own sources are used, and all of them
+     are checked, so a denial cannot hide in an uncited passage. Passages about another or an ambiguous entity, user-supplied text and
+     provider citations are excluded. The product's matrix cell must exist and must not be disputed.
+   - **Requires, per target.** At least one clause containing every one of the target's words, stated affirmatively. A denying clause
+     (negation, retirement) blocks the proposal. So does an uncertain one: hedged, planned, deprecated, conditional or hypothetical
+     wording, a request or wish, a question, another entity in the clause, or a subject-less negative fragment in the same sentence
+     ("Gmail delivery: no."). One component's affirmation never counts for another.
+   - **Fails safe.** A failing proposal becomes INVESTIGATE, and the reason and the original proposal are recorded. It is a conservative
+     abstention, not a natural-language reading: wording it cannot confirm is treated as unconfirmed.
+   Finding verification uses distinctive terms only, so generic words cannot verify a clause. A finding status can only lower
+   confidence; it never authorizes an existing-capability recommendation.
 
 ### Evidence integrity rules (Genesis, historical)
 

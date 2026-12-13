@@ -174,6 +174,11 @@ const KNOWN_SPECIFIC = new Set([
   "android", "github", "gitlab", "notion", "dropbox", "drive", "linkedin", "zoom", "canvas", "moodle", "lti", "scorm", "blockchain", "qr",
 ]);
 
+/** Material components of a capability name: "Email personalization and Gmail delivery" → ["Email personalization", "Gmail delivery"]. */
+export function componentsOf(name: string): string[] {
+  return name.split(/\s*(?:,|&|\/|\+|\band\b|\bplus\b|\bwith\b|\bincluding\b)\s*/i).map((x) => x.trim()).filter((x) => contentTokens(x).length);
+}
+
 export interface ComponentCheck {
   components: { text: string; met: boolean; missing: string[] }[];
   met: number;
@@ -190,7 +195,7 @@ export function checkComponents(dimensionName: string, passage: string): Compone
   const passageRoots = rootsOf(passage);
   const passageWords = new Set(normalizeForMatch(passage).split(/[^\p{L}\p{N}]+/u));
   const hasNumber = /\d/.test(passage);
-  const parts = dimensionName.split(/\s*(?:,|&|\/|\+|\band\b|\bplus\b|\bwith\b|\bincluding\b)\s*/i).map((x) => x.trim()).filter((x) => contentTokens(x).length);
+  const parts = componentsOf(dimensionName);
   const components = parts.map((text) => {
     const raw = text.split(/[\s-]+/).filter(Boolean);
     const specific = raw
@@ -228,13 +233,21 @@ export function clauseSegments(text: string): string[] {
 /** Hedged or speculative wording: neither an affirmation nor a denial. */
 const HEDGE = /\b(unclear|uncertain|unknown|might|possibly|perhaps|whether|reportedly|rumou?red|seems?|appears? to|not (?:yet )?(?:clear|confirmed|documented|established|verified))\b/i;
 /** Verbs and words that say nothing about which capability is meant. */
-const GENERIC = new Set(["provid", "support", "offer", "includ", "hav", "has", "allow", "let", "enabl", "featur", "us", "work", "app", "tool", "product", "softwar", "abl", "avail", "requir"].map(root));
+const GENERIC = new Set([
+  // verbs that say nothing about which capability is meant
+  "provide", "support", "offer", "include", "have", "has", "allow", "let", "enable", "use", "work", "able", "available", "require", "improve", "make", "get",
+  // nouns shared by unrelated capabilities: they can never identify, establish or deny a specific capability on their own
+  "feature", "functionality", "capability", "option", "mode", "setting", "management", "workflow", "process", "system", "tool", "app", "application",
+  "product", "software", "data", "information", "content", "file", "solution", "platform", "service", "operation", "flow", "experience", "way", "thing",
+  // modifiers that qualify a capability without naming one
+  "core", "main", "key", "primary", "basic", "existing", "current", "overall", "entire", "whole", "central",
+].map(root));
 
 export type Polarity = "affirmative" | "negative" | "mixed" | "unclear" | "none";
 
-const targetRoots = (target: string, ignore: readonly string[]) => {
+const targetRoots = (target: string, ignore: readonly string[], keepGeneric = false) => {
   const skip = new Set(ignore.flatMap((n) => [...rootsOf(n)]));
-  return [...rootsOf(target)].filter((r) => !skip.has(r) && !GENERIC.has(r));
+  return [...rootsOf(target)].filter((r) => !skip.has(r) && (keepGeneric || !GENERIC.has(r)));
 };
 
 /**
@@ -246,9 +259,11 @@ export function polarityToward(passage: string, target: string, ignore: readonly
   const roots = targetRoots(target, ignore);
   if (!roots.length) return "none";
   let aff = false, neg = false, hedged = false;
+  // A segment speaks about the target only when it carries at least half of the target's distinctive (non-generic) terms.
+  const needed = Math.max(1, Math.ceil(roots.length / 2));
   for (const seg of clauseSegments(passage)) {
     const r = rootsOf(seg.replace(/[-–]/g, " "));
-    if (!roots.some((x) => hasRoot(r, x))) continue;
+    if (roots.filter((x) => hasRoot(r, x)).length < needed) continue;
     if (HEDGE.test(seg)) hedged = true;
     else if (NEGATION.test(seg) || RETIRED.test(seg)) neg = true;
     else aff = true;
@@ -257,6 +272,70 @@ export function polarityToward(passage: string, target: string, ignore: readonly
   if (neg) return "negative";
   if (aff) return hedged ? "unclear" : "affirmative";
   return hedged ? "unclear" : "none";
+}
+
+/** Share of a claim's distinctive (non-generic) terms that a passage carries. Generic shared words earn nothing. */
+export function distinctiveSupport(claim: string, passage: string, ignore: readonly string[] = []): number {
+  const roots = targetRoots(claim, ignore);
+  if (!roots.length) return 0;
+  const r = rootsOf(passage.replace(/[-–]/g, " "));
+  return roots.filter((x) => hasRoot(r, x)).length / roots.length;
+}
+
+/* ------------------------------------------------------------------------------------- component-level capability evidence */
+
+/** Distinctive roots of a capability or component: generic vocabulary and entity names removed. Empty → not identifiable. */
+export const distinctiveRoots = (text: string, ignore: readonly string[] = [], opts: { keepGeneric?: boolean } = {}): string[] => targetRoots(text, ignore, !!opts.keepGeneric);
+/** Does any root in `a` equal (or be equivalent to) a root in `b`? */
+export const sharesRoot = (a: readonly string[], b: readonly string[]): boolean => b.some((x) => hasRoot(new Set(a), x));
+
+/** Statements about a future or planned capability: not evidence that it exists today. */
+const FUTURE = /\b(coming soon|planned|on the roadmap|roadmap|in development|upcoming|not yet available|will (?:soon )?(?:support|offer|add|launch|be available))\b/i;
+/**
+ * Non-assertive mood: conditionals, hypotheticals, modals, requests and wishes do not state that a capability exists. Broad on
+ * purpose — for the existing-capability invariant a false "uncertain" only means abstaining (INVESTIGATE).
+ */
+const NON_ASSERTIVE = /\b(if|unless|would|could|should|wish(?:es|ed|list)?|hope(?:s|d)? to|someday|eventually|ask(?:s|ed|ing)? for|request(?:s|ed|ing)?|feature requests?|want(?:s|ed)? to|would like|in theory|ideally)\b/i;
+export type Stance = "affirm" | "deny" | "uncertain";
+/** Stance of one clause segment: hedged, planned, deprecated or non-assertive wording is uncertain; a negative or retired cue denies. */
+export function segmentStance(segment: string): Stance {
+  if (HEDGE.test(segment) || FUTURE.test(segment) || DEPRECATED.test(segment) || NON_ASSERTIVE.test(segment)) return "uncertain";
+  if (NEGATION.test(segment) || RETIRED.test(segment)) return "deny";
+  return "affirm";
+}
+
+export interface ComponentEvidence { affirmedBy: string[]; deniedBy: string[]; uncertainBy: string[] }
+/**
+ * Component-level evidence, deliberately strict: a passage speaks about a component only in a clause segment that carries ALL
+ * of the component's distinctive roots, so shared generic words or another component's terms never count. A covering segment
+ * that also names another entity cannot be attributed and is uncertain.
+ */
+export function componentEvidence(passages: { id: string; passage: string }[], roots: readonly string[], otherEntityNames: readonly string[]): ComponentEvidence {
+  const out: ComponentEvidence = { affirmedBy: [], deniedBy: [], uncertainBy: [] };
+  if (!roots.length) return out;
+  const others = otherEntityNames.map((n) => normalizeForMatch(n)).filter((n) => n.length >= 3);
+  const record = (stance: Stance, id: string) => {
+    const list = stance === "affirm" ? out.affirmedBy : stance === "deny" ? out.deniedBy : out.uncertainBy;
+    if (!list.includes(id)) list.push(id);
+  };
+  for (const p of passages) {
+    // Sentence by sentence: a question is never an affirmation. Within a sentence, the stance of the component's own clause decides,
+    // except that a negative or uncertain fragment with no subject of its own ("Gmail delivery: no.") is unscoped and could govern
+    // the component, so it prevents an affirmation. A cue fragment that names its own subject ("it does not upload anything") is
+    // scoped to that subject.
+    for (const sentence of p.passage.split(/(?<=[.!?])\s+/)) {
+      const question = sentence.trim().endsWith("?");
+      const frags = sentence.split(SEGMENT_BREAK).map((x) => (x ?? "").trim()).filter(Boolean)
+        .map((seg) => ({ seg, covers: roots.every((x) => hasRoot(rootsOf(seg.replace(/[-–]/g, " ")), x)), stance: segmentStance(seg), subject: targetRoots(seg, otherEntityNames).length > 0 }));
+      const covering = frags.filter((x) => x.covers);
+      if (!covering.length) continue;
+      if (covering.some((x) => x.stance === "deny")) record("deny", p.id);
+      else if (question || covering.some((x) => x.stance === "uncertain" || others.some((n) => normalizeForMatch(x.seg).includes(n)))) record("uncertain", p.id);
+      else if (frags.some((x) => !x.covers && !x.subject && x.stance !== "affirm")) record("uncertain", p.id);
+      else record("affirm", p.id);
+    }
+  }
+  return out;
 }
 
 /** Verdicts that are never an affirmation, whatever the wording (not counted by the matrix). */
@@ -270,8 +349,11 @@ const NEGATIVE_VERDICT = new Set<string>(["negates", "denies_component"]);
  */
 export function evidencePolarity(e: { passage: string; relation?: { verdict: string } | null }, target: string, ignore: readonly string[] = []): Polarity {
   const v = e.relation?.verdict;
-  if (v && NON_AFFIRMING.has(v)) return "unclear";
   const p = polarityToward(e.passage, target, ignore);
+  // An explicit denial of the target is negative evidence even in a passage the matrix declined to count; nothing the matrix
+  // declined to count can affirm.
+  if (p === "negative") return "negative";
+  if (v && NON_AFFIRMING.has(v)) return "unclear";
   if (p !== "none") return p;
   if (v && NEGATIVE_VERDICT.has(v)) return "negative";
   if (v && SUPPORTING.has(v as Verdict)) return "affirmative";

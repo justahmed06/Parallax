@@ -1,5 +1,7 @@
 import type { ExecutionPack, Recommendation, Run } from "../../shared/schemas.js";
+import { existingCapabilityCheck } from "../decisions/recommend.js";
 import { SCORING_FORMULA } from "../decisions/scoring.js";
+import { EvidenceRegistry } from "../research/evidence.js";
 import { mdEscape, safeExcerpt } from "../research/text.js";
 import { approvalState, assertAuthority, authorizedScopeHash, AUTHORITY_MODEL, AuthorityViolation, type EffectiveScope, type ScopeItem } from "./scope.js";
 
@@ -41,7 +43,7 @@ const VERIFY_BY_CATEGORY: Record<Recommendation["category"], { automated: string
 };
 
 export class PackUnavailableError extends Error {
-  constructor(message: string, readonly code: "not_approved" | "rereview_required" | "scope_changed" | "authority_violation") {
+  constructor(message: string, readonly code: "not_approved" | "rereview_required" | "scope_changed" | "authority_violation" | "evidence_insufficient") {
     super(message);
   }
 }
@@ -55,6 +57,9 @@ export function buildPack(run: Run, rec: Recommendation): ExecutionPack {
   if (st.state === "none") throw new PackUnavailableError("Only human-approved recommendations can be exported as execution packs.", "not_approved");
   if (st.state === "legacy") throw new PackUnavailableError(st.reason, "rereview_required");
   if (st.state === "stale") throw new PackUnavailableError(st.reason, "scope_changed");
+  // Human approval never bypasses the existing-capability invariant: re-checked against the evidence at export.
+  const capability = existingCapabilityCheck({ run, registry: new EvidenceRegistry(run.evidence) }, rec);
+  if (!capability.ok) throw new PackUnavailableError(`Export refused: this ${rec.category} presumes an existing capability, but ${capability.reason}.`, "evidence_insufficient");
   const approval = rec.approval!;
   const scope = approval.scope as EffectiveScope;
   const adopted = approval.adopted ?? [];

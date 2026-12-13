@@ -1,10 +1,12 @@
 import express, { type NextFunction, type Request, type Response } from "express";
 import { ProductInputSchema, ProfilePatchSchema, ReviewPatchSchema, type Run, type Statement } from "../shared/schemas.js";
 import { interpret } from "./compat.js";
+import { existingCapabilityCheck } from "./decisions/recommend.js";
 import { approvedPacks, buildPack, packToMarkdown, PackUnavailableError } from "./execution/packs.js";
 import { authorizedScope, authorizedScopeHash, effectiveScope, scopeHash, validateAdoption } from "./execution/scope.js";
 import { OlostepClient, OlostepError } from "./olostep/client.js";
 import { executeRun, newRun, type PipelineDeps } from "./research/pipeline.js";
+import { EvidenceRegistry } from "./research/evidence.js";
 import { redactDiagnostic } from "./research/provenance.js";
 import { cleanText } from "./research/text.js";
 import { isRunId, StoreConflict, type RunStore } from "./store.js";
@@ -253,6 +255,11 @@ export function createApi(deps: AppDeps) {
         if (status !== "approved" && adopt.length) throw new StoreConflict("Lines can only be adopted when approving.", 400, "invalid_adoption");
         const adoption = status === "approved" ? validateAdoption(scope, adopt) : null;
         if (adoption) throw new StoreConflict(adoption.message, 400, adoption.code);
+        // Approval cannot authorize an existing-capability change the evidence does not establish (P1-02 invariant).
+        if (status === "approved") {
+          const capability = existingCapabilityCheck({ run, registry: new EvidenceRegistry(run.evidence) }, rec);
+          if (!capability.ok) throw new StoreConflict(`This ${rec.category} presumes an existing capability, but ${capability.reason}. It cannot be approved for implementation; review it as an investigation instead.`, 409, "evidence_insufficient");
+        }
         const at = new Date().toISOString();
         const cleanNote = cleanText(note, 2_000);
         const adopted = [...new Set(adopt)].sort();
